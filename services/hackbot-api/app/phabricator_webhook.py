@@ -232,6 +232,11 @@ async def detect_mention_and_revision(
         )
         return None
     comment = "\n\n".join(_format_comment(mention) for mention in authorized_mentions)
+    inline_comment_phids = [
+        mention.comment_phid
+        for mention in authorized_mentions
+        if mention.comment_type == "inline"
+    ]
 
     revision_id, bug_id = await resolve_revision(client, object_phid)
     if revision_id is None:
@@ -250,9 +255,5 @@ async def detect_mention_and_revision(
         revision_id=revision_id,
         bug_id=bug_id,
         anchor_phid=anchor_transaction_phid(authorized_mentions),
-        inline_comment_phids=[
-            mention.comment_phid
-            for mention in authorized_mentions
-            if mention.comment_type == "inline"
-        ],
+        inline_comment_phids=inline_comment_phids,
     )
