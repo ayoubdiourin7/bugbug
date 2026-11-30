@@ -188,7 +188,7 @@ async def run_bug_fix(
     actions_recorder, actions_server = actions_server_for(
         actions_recorder, types=BUG_FIX_ACTIONS
     )
-    if revision_id and inline_comment_phids:
+    if inline_comment_phids:
         actions_recorder.add_hook(
             "phabricator.update_patch",
             mark_comments_done_hook(revision_id, inline_comment_phids),
