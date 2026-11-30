@@ -48,8 +48,8 @@ class HackbotMention:
     comment_id: int
     comment_type: Literal["regular", "inline"]
     transaction_phid: str
+    comment_phid: str
     diff_id: int | None = None
-    comment_phid: str | None = None
 
 
 class DetectedMention(NamedTuple):
@@ -103,17 +103,22 @@ def find_hackbot_mentions(
             if token not in _strip_quoted_lines(comment_text):
                 continue
 
-            is_inline = transaction["type"] == "inline"
-            diff_id = transaction["fields"]["diff"]["id"] if is_inline else None
+            diff_id = (
+                transaction["fields"]["diff"]["id"]
+                if transaction["type"] == "inline"
+                else None
+            )
             matches.append(
                 HackbotMention(
                     comment=comment_text,
                     author_phid=author_phid,
                     comment_id=comment["id"],
-                    comment_type="inline" if is_inline else "regular",
+                    comment_type=(
+                        "inline" if transaction["type"] == "inline" else "regular"
+                    ),
                     transaction_phid=transaction["phid"],
+                    comment_phid=comment["phid"],
                     diff_id=diff_id,
-                    comment_phid=comment["phid"] if is_inline else None,
                 )
             )
             break
@@ -248,6 +253,6 @@ async def detect_mention_and_revision(
         inline_comment_phids=[
             mention.comment_phid
             for mention in authorized_mentions
-            if mention.comment_phid
+            if mention.comment_type == "inline"
         ],
     )

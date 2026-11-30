@@ -102,7 +102,12 @@ def test_find_mention_matches():
         txns, {"PHID-XACT-1"}, bot_phid="PHID-USER-bot", token="@hackbot"
     ) == [
         HackbotMention(
-            "hey @hackbot please fix", "PHID-USER-a", 1, "regular", "PHID-XACT-1"
+            "hey @hackbot please fix",
+            "PHID-USER-a",
+            1,
+            "regular",
+            "PHID-XACT-1",
+            "PHID-XCMT-1",
         )
     ]
 
@@ -269,16 +274,24 @@ def test_anchor_is_smallest_mention_phid_regardless_of_order():
     # A retry carries the same transactions, possibly in another order; the
     # anchor must not depend on the order Conduit returned them.
     mentions = [
-        HackbotMention("@hackbot fix", "PHID-USER-a", 2, "inline", "PHID-XACT-b"),
-        HackbotMention("see inline", "PHID-USER-a", 1, "regular", "PHID-XACT-c"),
-        HackbotMention("@hackbot too", "PHID-USER-a", 3, "inline", "PHID-XACT-a"),
+        HackbotMention(
+            "@hackbot fix", "PHID-USER-a", 2, "inline", "PHID-XACT-b", "PHID-XCMT-2"
+        ),
+        HackbotMention(
+            "see inline", "PHID-USER-a", 1, "regular", "PHID-XACT-c", "PHID-XCMT-1"
+        ),
+        HackbotMention(
+            "@hackbot too", "PHID-USER-a", 3, "inline", "PHID-XACT-a", "PHID-XCMT-3"
+        ),
     ]
     assert anchor_transaction_phid(mentions) == "PHID-XACT-a"
     assert anchor_transaction_phid(mentions[::-1]) == "PHID-XACT-a"
 
 
 def test_format_comment_renders_regular_comment_as_xml():
-    mention = HackbotMention("only one", "PHID-USER-a", 123, "regular", "PHID-XACT-1")
+    mention = HackbotMention(
+        "only one", "PHID-USER-a", 123, "regular", "PHID-XACT-1", "PHID-XCMT-123"
+    )
     assert _format_comment(mention) == (
         '  <comment comment_id="123" type="regular">\n    only one\n  </comment>'
     )
@@ -291,6 +304,7 @@ def test_format_comment_renders_inline_comment_as_xml():
         456,
         "inline",
         "PHID-XACT-1",
+        "PHID-XCMT-456",
         diff_id=456,
     )
     assert _format_comment(mention) == (
@@ -302,13 +316,16 @@ def test_format_comment_renders_inline_comment_as_xml():
 
 def test_format_comments_renders_mixed_comments_in_order():
     mentions = [
-        HackbotMention("first", "PHID-USER-a", 1, "regular", "PHID-XACT-1"),
+        HackbotMention(
+            "first", "PHID-USER-a", 1, "regular", "PHID-XACT-1", "PHID-XCMT-1"
+        ),
         HackbotMention(
             "second",
             "PHID-USER-a",
             2,
             "inline",
             "PHID-XACT-2",
+            "PHID-XCMT-2",
             diff_id=456,
         ),
     ]
@@ -323,7 +340,12 @@ def test_format_comments_renders_mixed_comments_in_order():
 
 def test_format_comment_escapes_comment_body():
     mention = HackbotMention(
-        "@hackbot <fix> & explain", "PHID-USER-a", 1, "regular", "PHID-XACT-1"
+        "@hackbot <fix> & explain",
+        "PHID-USER-a",
+        1,
+        "regular",
+        "PHID-XACT-1",
+        "PHID-XCMT-1",
     )
     assert _format_comment(mention) == (
         '  <comment comment_id="1" type="regular">\n'
