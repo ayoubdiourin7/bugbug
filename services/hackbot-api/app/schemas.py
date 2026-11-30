@@ -94,6 +94,7 @@ class BugFixInputs(AgentInputs):
     # Both are omitted for a plain "fix this bug" run and for Bugzilla needinfo.
     revision_id: int | None = None
     comment: str | None = None
+    inline_comment_phids: list[str] | None = None
     # Set only by a Bugzilla flag.needinfo webhook. Its presence selects the
     # follow-up mode and lets the API clear that exact flag after the response.
     bugzilla_needinfo_flag_id: Annotated[int | None, Field(gt=0)] = None

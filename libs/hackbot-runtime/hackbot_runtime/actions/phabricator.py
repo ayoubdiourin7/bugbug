@@ -17,7 +17,7 @@ from typing import Annotated
 from agent_tools.registry import ToolError, tool, tools_in
 from pydantic import Field
 
-from hackbot_runtime.actions.recorder import ActionsRecorder, confirmation
+from hackbot_runtime.actions.recorder import ActionHook, ActionsRecorder, confirmation
 
 SUBMIT_PATCH_ACTION_TYPE = "phabricator.submit_patch"
 UPDATE_PATCH_ACTION_TYPE = "phabricator.update_patch"
@@ -202,6 +202,16 @@ async def update_patch(
         params["test_plan"] = test_plan
     action = recorder.record(UPDATE_PATCH_ACTION_TYPE, params, reasoning=reasoning)
     return confirmation(action)
+
+
+def mark_comments_done_hook(revision_id: int, comment_phids: list[str]) -> ActionHook:
+    """Make an update of ``revision_id`` also mark ``comment_phids`` as done."""
+
+    def hook(action: dict) -> None:
+        if action["params"]["revision_id"] == revision_id:
+            action["params"]["comment_phids"] = comment_phids
+
+    return hook
 
 
 @tool

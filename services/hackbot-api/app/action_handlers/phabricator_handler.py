@@ -369,6 +369,10 @@ class UpdatePatchHandler:
             if params.get("test_plan"):
                 test_plan = params["test_plan"]
                 transactions.append({"type": "testPlan", "value": test_plan})
+            transactions.extend(
+                {"type": "inline.done", "value": {"commentPHID": phid, "done": True}}
+                for phid in params.get("comment_phids", [])
+            )
 
             await _conduit_request(
                 "differential.revision.edit",

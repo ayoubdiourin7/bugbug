@@ -85,7 +85,13 @@ def _comment_txn(
         "phid": phid,
         "type": txn_type,
         "authorPHID": author,
-        "comments": [{"id": comment_id, "content": {"raw": raw}}],
+        "comments": [
+            {
+                "id": comment_id,
+                "phid": f"PHID-XCMT-{comment_id}",
+                "content": {"raw": raw},
+            }
+        ],
         "fields": fields or {},
     }
 
@@ -166,6 +172,7 @@ def test_find_mention_matches_inline_comment():
             "inline",
             "PHID-XACT-1",
             diff_id=456,
+            comment_phid="PHID-XCMT-1",
         )
     ]
 
@@ -212,6 +219,7 @@ def test_find_mention_collects_all_inline_matches():
             "inline",
             "PHID-XACT-1",
             diff_id=1,
+            comment_phid="PHID-XCMT-1",
         ),
         HackbotMention(
             "@hackbot and this too",
@@ -220,6 +228,7 @@ def test_find_mention_collects_all_inline_matches():
             "inline",
             "PHID-XACT-3",
             diff_id=3,
+            comment_phid="PHID-XCMT-3",
         ),
     ]
 
@@ -232,8 +241,12 @@ def test_find_mention_one_per_transaction_ignores_comment_versions():
         "type": "inline",
         "authorPHID": "PHID-USER-a",
         "comments": [
-            {"id": 456, "content": {"raw": "@hackbot v1"}},
-            {"id": 456, "content": {"raw": "@hackbot v2 edited"}},
+            {"id": 456, "phid": "PHID-XCMT-456", "content": {"raw": "@hackbot v1"}},
+            {
+                "id": 456,
+                "phid": "PHID-XCMT-456",
+                "content": {"raw": "@hackbot v2 edited"},
+            },
         ],
         "fields": {"diff": {"id": 456}, "path": "browser/foo.cpp", "line": 42},
     }
@@ -247,6 +260,7 @@ def test_find_mention_one_per_transaction_ignores_comment_versions():
             "inline",
             "PHID-XACT-1",
             diff_id=456,
+            comment_phid="PHID-XCMT-456",
         )
     ]
 
@@ -406,6 +420,7 @@ async def test_detect_mention_accepts_group_member(monkeypatch):
         revision_id=42,
         bug_id=12345,
         anchor_phid="PHID-XACT-1",
+        inline_comment_phids=[],
     )
     # Only this delivery's transactions are fetched, not the whole history.
     client.search_transactions.assert_awaited_once_with(
@@ -453,6 +468,7 @@ async def test_detect_mention_enriches_inline_anchor(monkeypatch):
         revision_id=42,
         bug_id=12345,
         anchor_phid="PHID-XACT-1",
+        inline_comment_phids=["PHID-XCMT-1"],
     )
 
 
@@ -633,6 +649,7 @@ _DETECTED = DetectedMention(
     revision_id=42,
     bug_id=12345,
     anchor_phid="PHID-XACT-1",
+    inline_comment_phids=[],
 )
 
 
@@ -711,6 +728,7 @@ def test_route_triggers_run(client, phab_client, authorizer, monkeypatch):
                 "bug_id": 12345,
                 "revision_id": 42,
                 "comment": "@hackbot please fix",
+                "inline_comment_phids": [],
             },
         )
     ]

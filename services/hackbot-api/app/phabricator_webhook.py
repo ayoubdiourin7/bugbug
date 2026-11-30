@@ -49,6 +49,7 @@ class HackbotMention:
     comment_type: Literal["regular", "inline"]
     transaction_phid: str
     diff_id: int | None = None
+    comment_phid: str | None = None
 
 
 class DetectedMention(NamedTuple):
@@ -59,6 +60,7 @@ class DetectedMention(NamedTuple):
     bug_id: int
     # Identifies the submission across webhook retries.
     anchor_phid: str
+    inline_comment_phids: list[str]
 
 
 def triggering_transaction_phids(payload: dict) -> list[str]:
@@ -101,21 +103,17 @@ def find_hackbot_mentions(
             if token not in _strip_quoted_lines(comment_text):
                 continue
 
-            diff_id = (
-                transaction["fields"]["diff"]["id"]
-                if transaction["type"] == "inline"
-                else None
-            )
+            is_inline = transaction["type"] == "inline"
+            diff_id = transaction["fields"]["diff"]["id"] if is_inline else None
             matches.append(
                 HackbotMention(
                     comment=comment_text,
                     author_phid=author_phid,
                     comment_id=comment["id"],
-                    comment_type=(
-                        "inline" if transaction["type"] == "inline" else "regular"
-                    ),
+                    comment_type="inline" if is_inline else "regular",
                     transaction_phid=transaction["phid"],
                     diff_id=diff_id,
+                    comment_phid=comment["phid"] if is_inline else None,
                 )
             )
             break
@@ -247,4 +245,9 @@ async def detect_mention_and_revision(
         revision_id=revision_id,
         bug_id=bug_id,
         anchor_phid=anchor_transaction_phid(authorized_mentions),
+        inline_comment_phids=[
+            mention.comment_phid
+            for mention in authorized_mentions
+            if mention.comment_phid
+        ],
     )

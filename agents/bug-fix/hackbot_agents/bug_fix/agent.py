@@ -24,6 +24,7 @@ from hackbot_runtime import ActionsRecorder, AgentError, HackbotAgentResult
 from hackbot_runtime.actions import ACTIONS_SERVER_NAME
 from hackbot_runtime.actions.bugzilla import update_bug
 from hackbot_runtime.actions.claude_sdk import actions_server_for, actions_to_tool_names
+from hackbot_runtime.actions.phabricator import mark_comments_done_hook
 from hackbot_runtime.claude import Reporter
 
 from .config import (
@@ -147,6 +148,7 @@ async def run_bug_fix(
     bug: int,
     comment: str | None = None,
     revision_id: int | None = None,
+    inline_comment_phids: list[str] | None = None,
     bugzilla_needinfo_flag_id: int | None = None,
     rules_dir: Path | None = None,
     model: str | None = None,
@@ -186,6 +188,11 @@ async def run_bug_fix(
     actions_recorder, actions_server = actions_server_for(
         actions_recorder, types=BUG_FIX_ACTIONS
     )
+    if revision_id and inline_comment_phids:
+        actions_recorder.add_hook(
+            "phabricator.update_patch",
+            mark_comments_done_hook(revision_id, inline_comment_phids),
+        )
     enabled_action_tools = actions_to_tool_names(BUG_FIX_ACTIONS)
 
     system_prompt = render_prompt("system.md", rules_dir=str(rules_dir.resolve()))
