@@ -23,7 +23,7 @@ ls -lh data
 rm data/commit*
 
 # Then generate a test dataset of fixed inline comments
-# FIXME: The test is disabled temporarily due to https://github.com/mozilla/bugbug/issues/5222
+# FIXME: The test is disabled temporarily due to https://github.com/mozilla/ai-dev/issues/5222
 # bugbug-fixed-comments --limit 150
 # ls -lh
 # ls -lh data
@@ -61,7 +61,7 @@ sleep 1
 redis-cli -n 4 FLUSHDB
 
 # Start the http server
-gunicorn -b 127.0.0.1:8000 bugbug_http.app --preload --timeout 30 -w 3 &
+gunicorn -c python:bugbug_http.gunicorn_conf -b 127.0.0.1:8000 bugbug_http.app --preload --timeout 30 -w 3 &
 gunicorn_pid=$!
 
 # Start the background worker

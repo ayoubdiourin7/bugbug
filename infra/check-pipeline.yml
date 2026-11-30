@@ -19,7 +19,7 @@ tasks:
       name: bugbug check component
       description: bugbug check component
       owner: bugbug-team@mozilla.com
-      source: https://github.com/mozilla/bugbug/raw/master/infra/check-pipeline.yml
+      source: https://github.com/mozilla/ai-dev/raw/master/infra/check-pipeline.yml
 
   - ID: shadow-scheduler-stats
     created: { $fromNow: "" }
@@ -53,6 +53,24 @@ tasks:
         public/shadow_schedulers_config_group_weekly.svg:
           path: /shadow_schedulers_config_group_weekly.svg
           type: file
+        public/shadow_schedulers_non_group.md:
+          path: /shadow_schedulers_non_group.md
+          type: file
+        public/shadow_schedulers_non_group_tradeoff.svg:
+          path: /shadow_schedulers_non_group_tradeoff.svg
+          type: file
+        public/shadow_schedulers_non_group_weekly.svg:
+          path: /shadow_schedulers_non_group_weekly.svg
+          type: file
+        public/shadow_schedulers_build.md:
+          path: /shadow_schedulers_build.md
+          type: file
+        public/shadow_schedulers_build_tradeoff.svg:
+          path: /shadow_schedulers_build_tradeoff.svg
+          type: file
+        public/shadow_schedulers_build_weekly.svg:
+          path: /shadow_schedulers_build_weekly.svg
+          type: file
 
       features:
         taskclusterProxy: true
@@ -65,4 +83,4 @@ tasks:
       name: bugbug shadow scheduler stats
       description: bugbug shadow scheduler stats
       owner: bugbug-team@mozilla.com
-      source: https://github.com/mozilla/bugbug/raw/master/infra/check-pipeline.yml
+      source: https://github.com/mozilla/ai-dev/raw/master/infra/check-pipeline.yml

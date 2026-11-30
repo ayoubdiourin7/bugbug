@@ -19,12 +19,12 @@ credentials:
 import logging
 from contextlib import asynccontextmanager
 
-import bugsy
 from agent_tools import bugzilla
 from agent_tools import phabricator as phabricator_tools
 from agent_tools.bugzilla import BugzillaContext
 from agent_tools.claude_sdk import build_sdk_server
 from agent_tools.phabricator import PhabricatorContext
+from bugzilla_client import BugzillaClient, BugzillaSettings
 from hackbot_runtime.broker import run_broker
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from phabricator_client import PhabricatorClient, PhabricatorSettings
@@ -58,8 +58,10 @@ def _mcp_endpoint(manager: StreamableHTTPSessionManager):
 
 
 def build_app(inputs: BrokerInputs) -> Starlette:
-    client = bugsy.Bugsy(
-        api_key=inputs.bugzilla_api_key, bugzilla_url=inputs.bugzilla_api_url
+    client = BugzillaClient(
+        BugzillaSettings(
+            api_url=inputs.bugzilla_api_url, api_key=inputs.bugzilla_api_key
+        )
     )
     bugzilla_config = build_sdk_server(
         "bugzilla", BugzillaContext(client=client), bugzilla.TOOLS
@@ -80,7 +82,7 @@ def build_app(inputs: BrokerInputs) -> Starlette:
 
     @asynccontextmanager
     async def lifespan(app):
-        async with bugzilla_manager.run(), phabricator_manager.run():
+        async with client, bugzilla_manager.run(), phabricator_manager.run():
             log.info(
                 "broker ready (bugzilla + phabricator read-only, "
                 "phabricator conduit proxy)"

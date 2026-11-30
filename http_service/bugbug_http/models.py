@@ -3,54 +3,42 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this file,
 # You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import concurrent.futures
 import logging
 import os
 from collections import defaultdict
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from typing import Any, Collection, Sequence
 from urllib.parse import urlparse
 
+import hglib
 import orjson
 import requests
 import zstandard
 from redis import Redis
 from urllib3.util.retry import Retry
 
-from bugbug import bugzilla, build_platforms, repository, test_scheduling, utils
+from bugbug import bugzilla, build_platforms, db, repository, test_scheduling, utils
 from bugbug.github import Github
 from bugbug.model import Model
 from bugbug.models import testconfigselect, testselect
 from bugbug.models.perf_regression_predictor import (
     MODEL_IDENTIFIER as PERF_REGRESSION_PREDICTOR,
 )
-from bugbug.perf.commit_risk import get_ignore_reason
-from bugbug.utils import get_hgmo_stack, get_hgmo_stack_changesets
+from bugbug.perf.calibration import Calibration, load_calibrations
+from bugbug.perf.commit_risk import get_ignore_reason, score_patch
+from bugbug.perf.datasets import PERF_RISK_CALIBRATION_DB
+from bugbug.utils import get_hgmo_stack_changesets
 from bugbug_http.readthrough_cache import ReadthroughTTLCache
 
 logging.basicConfig(level=logging.INFO)
 LOGGER = logging.getLogger()
 
-MODELS_NAMES = [
-    "defectenhancementtask",
-    "component",
-    "componentspecific",
-    "invalidcompatibilityreport",
-    "needsdiagnosis",
-    "regression",
-    "stepstoreproduce",
-    "spambug",
-    "testlabelselect",
-    "testgroupselect",
-    "testconfigselectvalue",
-    "accessibility",
-    "performancebug",
-    "worksforme",
-    "fenixcomponent",
-    "perfregressionpredictor",
-]
-
 DEFAULT_EXPIRATION_TTL = 7 * 24 * 3600  # A week
+# The commits of a bug are looked up again more often than predictions expire,
+# as more commits can land for the bug.
+BUG_COMMITS_EXPIRATION_TTL = 15 * 60
 
 TREEHERDER_API_URL = "https://treeherder.mozilla.org/api"
 # "expected fail", "intermittent", "infra", "autoclassified intermittent" and
@@ -73,15 +61,54 @@ MODEL_CACHE: ReadthroughTTLCache[str, Model] = ReadthroughTTLCache(
 )
 MODEL_CACHE.start_ttl_thread()
 
+
+class RiskCalibrations:
+    """The published risk score calibrations, one per predictor model version.
+
+    The data pipeline refits them twice a month, so the dataset is fetched
+    again every ``refresh``, an ETag check when it has not changed, and the
+    last successful load is kept when the fetch fails.
+    """
+
+    def __init__(self, refresh: timedelta):
+        self.refresh = refresh
+        self.loaded_at: datetime | None = None
+        self.calibrations: dict[str, Calibration] = {}
+
+    def get(self, model_version: str | None) -> Calibration | None:
+        now = datetime.now(timezone.utc)
+        if self.loaded_at is None or now - self.loaded_at >= self.refresh:
+            try:
+                db.download(PERF_RISK_CALIBRATION_DB)
+                if db.exists(PERF_RISK_CALIBRATION_DB):
+                    self.calibrations = load_calibrations(
+                        db.read(PERF_RISK_CALIBRATION_DB)
+                    )
+            except Exception:
+                LOGGER.warning(
+                    "Could not refresh the risk score calibrations, keeping %d",
+                    len(self.calibrations),
+                    exc_info=True,
+                )
+            self.loaded_at = now
+        return self.calibrations.get(model_version) if model_version else None
+
+
+RISK_CALIBRATIONS = RiskCalibrations(timedelta(hours=6))
+
 cctx = zstandard.ZstdCompressor(level=10)
 
 
-def setkey(key: str, value: bytes, compress: bool = False) -> None:
+def setkey(
+    key: str,
+    value: bytes,
+    compress: bool = False,
+    expiration: int = DEFAULT_EXPIRATION_TTL,
+) -> None:
     LOGGER.debug("Storing data at %s: %r", key, value)
     if compress:
         value = cctx.compress(value)
-    redis.set(key, value)
-    redis.expire(key, DEFAULT_EXPIRATION_TTL)
+    redis.set(key, value, ex=expiration)
 
 
 def classify_bug(model_name: str, bug_ids: Sequence[int], bugzilla_token: str) -> str:
@@ -300,11 +327,13 @@ def classify_perf_regression(branch: str, rev: str) -> str:
     """Predict performance-regression risk for a push.
 
     Mirrors :func:`schedule_tests`: the push is resolved server-side against
-    the service's own local hg clone. Commits matching one of the rules in
-    :mod:`bugbug.perf.commit_risk` are listed with their ``ignored_reason``
-    but not scored. Every other commit is scored
-    separately and the top-level ``risk_score`` is the maximum across the
-    scored commits, or ``None`` when every commit in the push was ignored.
+    the service's own local hg clone. Commits matching one of
+    ``IGNORED_COMMIT_RULES`` in ``bugbug.perf.commit_risk`` are listed with their
+    ``ignored_reason`` but not scored. Every other commit is scored
+    separately, its ``risk_score`` mapped through the published calibration
+    of the model version when there is one (``raw_risk_score`` keeps the
+    model's output), and the top-level ``risk_score`` is the maximum across
+    the scored commits, or ``None`` when every commit in the push was ignored.
     """
     from bugbug_http import REPO_DIR
     from bugbug_http.app import JobInfo
@@ -369,6 +398,7 @@ def classify_perf_regression(branch: str, rev: str) -> str:
                 "prob": None,
                 "class": None,
                 "risk_score": None,
+                "raw_risk_score": None,
                 "ignored_reason": ignored_reason,
             }
         )
@@ -386,19 +416,14 @@ def classify_perf_regression(branch: str, rev: str) -> str:
 
     # Score each commit separately. The service runs inference on CPU,
     # so we classify one at a time to keep memory flat.
+    extra_data = model.get_extra_data()
+    calibration = RISK_CALIBRATIONS.get(extra_data.get("model_version"))
     for (index, _), patch in zip(to_score, patches):
-        export = repository.parse_hg_export(patch)
-        commit_probabilities = model.classify(
-            [{"commit_message": export.message, "diff": export.diff}],
-            probabilities=True,
-        )[0]
-        commits[index].update(
-            {
-                "prob": commit_probabilities.tolist(),
-                "class": int(commit_probabilities.argmax()),
-                "risk_score": float(commit_probabilities[1]),
-            }
-        )
+        commit = commits[index]
+        commit.update(score_patch(model, patch))
+        commit["raw_risk_score"] = commit["risk_score"]
+        if calibration is not None:
+            commit["risk_score"] = calibration.apply(commit["raw_risk_score"])
 
     scored_risk_scores = [
         commit["risk_score"] for commit in commits if commit["ignored_reason"] is None
@@ -411,7 +436,11 @@ def classify_perf_regression(branch: str, rev: str) -> str:
         "risk_score": risk_score,
         "commits": commits,
         "extra_data": {
-            **model.get_extra_data(),
+            **extra_data,
+            "calibrated": calibration is not None,
+            "calibration_fitted_at": (
+                calibration.fitted_at if calibration is not None else None
+            ),
             "commit_count": len(commits),
             "ignored_commit_count": len(commits) - len(scored_risk_scores),
         },
@@ -430,11 +459,234 @@ def classify_perf_regression(branch: str, rev: str) -> str:
     return "OK"
 
 
-# Models that classify a push (branch + revision) rather than a bug or an
-# issue, keyed by the model name accepted by the push prediction endpoint.
-PUSH_CLASSIFIERS = {
-    PERF_REGRESSION_PREDICTOR: classify_perf_regression,
-}
+def _get_commits(
+    revs: Sequence[bytes],
+    branch: str | None,
+    include_no_bug: bool = False,
+    include_backouts: bool = False,
+    include_ignored: bool = False,
+) -> list[repository.CommitDict]:
+    """Get the commits among `revs` (full hashes) on `branch`, in the same order.
+
+    The commits which are already in the commits DB are taken from it, as they can't be mined again
+    (see repository.get_commits_from_db). The other commits are mined in the same way as for the
+    commits DB, but without storing them (or their contribution to the experience features). Merges,
+    which are not mined, and the commits excluded by the filters (see repository.filter_commits)
+    are not returned.
+    """
+    from bugbug_http import REPO_DIR
+
+    db_commits = repository.get_commits_from_db(rev.decode("ascii") for rev in revs)
+    LOGGER.info("%d of %d commits found in the commits DB", len(db_commits), len(revs))
+    if db_commits:
+        # Commits can be added to .hg-annotate-ignore-revs, or backed out, after
+        # they are mined.
+        with hglib.open(REPO_DIR) as hg:
+            ignore_revs = repository.get_ignore_revs(hg, REPO_DIR)
+            backedoutby = repository.get_backedoutby(
+                hg, [node.encode("ascii") for node in db_commits]
+            )
+        for commit in db_commits.values():
+            commit["ignored"] = repository.is_ignored(
+                commit["node"], commit["desc"], ignore_revs
+            )
+            commit["backedoutby"] = (
+                backedoutby.get(commit["node"]) or commit["backedoutby"]
+            )
+
+    to_mine = [rev for rev in revs if rev.decode("ascii") not in db_commits]
+    mined_commits = (
+        repository.download_commits(
+            REPO_DIR,
+            revs=to_mine,
+            branch=branch,
+            save=False,
+            include_no_bug=include_no_bug,
+            include_backouts=include_backouts,
+            include_ignored=include_ignored,
+        )
+        if to_mine
+        else ()
+    )
+
+    commits_by_node = {
+        commit["node"]: commit
+        for commit in (
+            *repository.filter_commits(
+                db_commits.values(),
+                include_no_bug=include_no_bug,
+                include_backouts=include_backouts,
+                include_ignored=include_ignored,
+            ),
+            *mined_commits,
+        )
+    }
+    return [
+        commits_by_node[rev.decode("ascii")]
+        for rev in revs
+        if rev.decode("ascii") in commits_by_node
+    ]
+
+
+def _get_ignored_reason(commit: repository.CommitDict) -> str | None:
+    if commit["backsout"]:
+        return "backout"
+    if commit["ignored"]:
+        return "ignored"
+    return None
+
+
+def _get_scored_reason(commit: repository.CommitDict) -> str | None:
+    """Get the reason to flag a commit which is scored anyway."""
+    if commit["backedoutby"]:
+        return "backedout"
+    return None
+
+
+def classify_commits(model_name: str, branch: str, revs: Sequence[str]) -> str:
+    """Classify commits with a commit model, and store the result of each in Redis.
+
+    The commits, identified by their full hash, are pulled from the
+    hg.mozilla.org repository `branch` (e.g. "integration/autoland" or "try")
+    and mined from the service's local clone, so their features are computed in
+    the same way as during training. Backouts and commits ignored during
+    training (e.g. reformatting commits) are listed with their `ignored_reason`
+    but not scored. Backed-out commits are scored, with `ignored_reason` set to
+    "backedout". Unknown revisions and merges are marked as not available.
+    """
+    from bugbug_http import REPO_DIR
+    from bugbug_http.app import JobInfo
+
+    def store(node: str, data: dict) -> None:
+        job = JobInfo(classify_commits, model_name, branch, node)
+        setkey(job.result_key, orjson.dumps(data), compress=True)
+
+    LOGGER.info("Classifying %s @ %s with %s...", revs, branch, model_name)
+
+    # Pull the commits to the local repository, like for test selection.
+    nodes = []
+    for node in dict.fromkeys(revs):
+        try:
+            repository.pull(REPO_DIR, branch, node, update=False)
+            nodes.append(node)
+        except RuntimeError:
+            LOGGER.warning("Could not pull %s @ %s", branch, node)
+            store(node, {"available": False})
+
+    if not nodes:
+        return "OK"
+
+    commits = _get_commits(
+        [node.encode("ascii") for node in nodes],
+        branch=None,
+        include_no_bug=True,
+        include_backouts=True,
+        include_ignored=True,
+    )
+    commits_by_node = {commit["node"]: commit for commit in commits}
+
+    to_score = [commit for commit in commits if _get_ignored_reason(commit) is None]
+
+    model = MODEL_CACHE.get(model_name)
+    model_extra_data = model.get_extra_data()
+
+    results: dict[str, dict] = {}
+    if to_score:
+        probs = model.classify(to_score, probabilities=True)
+        indexes = probs.argmax(axis=-1)
+        classes = model.le.inverse_transform(indexes)
+        for commit, prob, index, class_ in zip(
+            to_score, probs.tolist(), indexes.tolist(), classes.tolist()
+        ):
+            results[commit["node"]] = {
+                "prob": prob,
+                "index": index,
+                "class": class_,
+                "risk_band": model.find_risk_band(prob[1]),
+                "ignored_reason": _get_scored_reason(commit),
+            }
+
+    for node in nodes:
+        # Merge commits are not mined.
+        mined_commit = commits_by_node.get(node)
+        if mined_commit is None:
+            store(node, {"available": False})
+            continue
+
+        data = results.get(
+            node,
+            {
+                "prob": None,
+                "index": None,
+                "class": None,
+                "risk_band": None,
+                "ignored_reason": _get_ignored_reason(mined_commit),
+            },
+        )
+        store(
+            node,
+            {
+                "node": node,
+                "bug_id": mined_commit["bug_id"],
+                **data,
+                "extra_data": model_extra_data,
+            },
+        )
+
+    return "OK"
+
+
+def get_bug_commits(bug_ids: Sequence[int]) -> str:
+    """Find the autoland commits of bugs, and store their full hashes in Redis.
+
+    The latest autoland commits are added to the commits DB first (see
+    bugbug_http.boot.refresh_commits), so that the commits of the bugs are all found through the
+    index of the DB. The result is {"commits": [<node>, ...], "backedout": [<node>, ...]} for each
+    bug, with its commits in the order of the DB, and the ones which are backed out. As commits can
+    be backed out after they are classified, whose results are cached for longer, their backouts
+    are looked up again each time. The result expires sooner than predictions, as more commits can
+    land. Nothing is stored when the latest commits can't be added to the DB.
+    """
+    from bugbug_http import REPO_DIR, boot
+    from bugbug_http.app import JobInfo
+
+    LOGGER.info("Finding the commits of bugs %s...", bug_ids)
+
+    if not boot.refresh_commits():
+        # The commits of the bugs which are not in the DB would be missing. Without results, the
+        # bugs are looked up again on the next request.
+        LOGGER.error("The commits of bugs %s can't be found", bug_ids)
+        return "NOK"
+
+    bug_nodes = repository.get_bug_nodes_in_db(dict.fromkeys(bug_ids))
+    nodes = list(dict.fromkeys(node for nodes in bug_nodes.values() for node in nodes))
+    # The backouts which landed after the commits were mined are only in the local repository, and
+    # the ones found when they were mined only in the DB, when they are too far from the commits
+    # for the repository to find them (see backoutsearchlimit in infra/hgrc).
+    db_commits = repository.get_commits_from_db(nodes)
+    with hglib.open(REPO_DIR) as hg:
+        backedoutby = repository.get_backedoutby(
+            hg, [node.encode("ascii") for node in nodes]
+        )
+    backedout = {
+        node
+        for node in nodes
+        if backedoutby.get(node) or db_commits[node]["backedoutby"]
+    }
+
+    for bug_id, nodes in bug_nodes.items():
+        setkey(
+            JobInfo(get_bug_commits, bug_id).result_key,
+            orjson.dumps(
+                {
+                    "commits": nodes,
+                    "backedout": [node for node in nodes if node in backedout],
+                }
+            ),
+            expiration=BUG_COMMITS_EXPIRATION_TTL,
+        )
+
+    return "OK"
 
 
 @lru_cache(maxsize=None)
@@ -453,12 +705,36 @@ CONFIG_SELECTION_THRESHOLD = 0.00015
 
 
 @lru_cache(maxsize=None)
+def _get_config_selection_tasks() -> dict:
+    """The test tasks among which configs are selected (see boot.update_config_selection_tasks)."""
+    try:
+        with open("config_selection_tasks.json", "rb") as f:
+            return orjson.loads(f.read())
+    except FileNotFoundError:
+        return {"tasks": {}, "new_tasks": {}}
+
+
+@lru_cache(maxsize=None)
+def get_live_tasks() -> dict[str, dict[str, list[str]]]:
+    """The test tasks scheduled on autoland running each group, by config."""
+    return testconfigselect.live_tasks(
+        {
+            label: testconfigselect.LiveTask(task["config"], task["manifests"])
+            for label, task in _get_config_selection_tasks()["tasks"].items()
+        }
+    )
+
+
+@lru_cache(maxsize=None)
+def get_new_tasks() -> dict[str, str]:
+    """The test tasks of the latest pushes which aren't in get_live_tasks, with their configs."""
+    return _get_config_selection_tasks()["new_tasks"]
+
+
+@lru_cache(maxsize=None)
 def get_live_config_candidates() -> dict[str, list[str]]:
     """The configs of the tasks scheduled on autoland that run each group."""
-    with open("manifests_by_task.json", "rb") as f:
-        manifests_by_task = orjson.loads(f.read())
-    model = MODEL_CACHE.get(CONFIG_SELECTION_MODEL)
-    return testconfigselect.live_candidates(manifests_by_task, model.known_configs)
+    return testconfigselect.live_candidates(get_live_tasks())
 
 
 @lru_cache(maxsize=None)
@@ -525,9 +801,9 @@ def schedule_tests(branch: str, rev: str) -> str:
     repository.pull(REPO_DIR, branch, rev, update=False)
 
     # Load the full stack of patches leading to that revision
-    LOGGER.info("Loading commits to analyze using automationrelevance...")
+    LOGGER.info("Loading the commits to analyze...")
     try:
-        revs = get_hgmo_stack(branch, rev)
+        revs = repository.get_stack(REPO_DIR, branch, rev)
     except requests.exceptions.RequestException:
         LOGGER.warning("Push not found for %s @ %s!", branch, rev)
         return "NOK"
@@ -593,9 +869,15 @@ def schedule_tests_from_patch(base_rev: str, patch_hash: str) -> str:
     hg_base_rev = utils.git2hg(base_rev)
     LOGGER.info("Mapped git base rev %s to hg rev %s", base_rev, hg_base_rev)
 
-    # Pull the base revision to the local repository
-    LOGGER.info("Pulling base revision from the remote repository...")
-    repository.pull(REPO_DIR, "integration/autoland", hg_base_rev, update=True)
+    # Pull the base revision to the local repository, unless it is already there, as a pull
+    # makes requests to hg.mozilla.org even when there is nothing new.
+    if repository.has_revision(REPO_DIR, hg_base_rev):
+        LOGGER.info("Base revision already in the local repository")
+        with hglib.open(REPO_DIR) as hg:
+            hg.update(hg_base_rev.encode("ascii"), clean=True)
+    else:
+        LOGGER.info("Pulling base revision from the remote repository...")
+        repository.pull(REPO_DIR, "integration/autoland", hg_base_rev, update=True)
 
     LOGGER.info("Generating commit(s) from patch...")
     revs = repository.import_commits(REPO_DIR, hg_base_rev, patch=patch_data_raw)
@@ -607,21 +889,6 @@ def schedule_tests_from_patch(base_rev: str, patch_hash: str) -> str:
     return "OK"
 
 
-def _normalize_group(group: str) -> str:
-    """Convert a group name from Treeherder to the name used by the group model."""
-    # mozci.data needs to be imported before mozci.task to avoid a circular import.
-    import mozci.data  # noqa: F401
-    from mozci.task import wpt_workaround
-
-    # WPT groups are relative to the root of the WPT suite (sometimes prefixed with
-    # ":"), while the group model uses the names normalized by mozci.
-    if group.startswith(("/", ":/")):
-        return wpt_workaround(group)
-
-    # Manifests included by another manifest are reported as "manifest:parent".
-    return group.split(":")[0]
-
-
 def _get_recent_failures(project: str, rev: str) -> tuple[set[str], set[str]]:
     """Get the tasks and manifests which failed recently on a Treeherder project.
 
@@ -630,7 +897,10 @@ def _get_recent_failures(project: str, rev: str) -> tuple[set[str], set[str]]:
     """
     # mozci.data needs to be imported before mozci.task to avoid a circular import.
     import mozci.data  # noqa: F401
+    from mozci.push import Push
     from mozci.task import Task, TestTask
+
+    utils.setup_mozci()
 
     # Retry only a few times, so that an unavailable Treeherder doesn't stall the
     # scheduling for long.
@@ -685,31 +955,39 @@ def _get_recent_failures(project: str, rev: str) -> tuple[set[str], set[str]]:
         url = data["next"]
         params = None
 
-    groups: set[str] = set()
-    for push_id, labels in labels_by_push.items():
-        response = session.get(
-            f"{TREEHERDER_API_URL}/project/{project}/push/group_results/",
-            params={"revision": push_revs[push_id]},
-            headers=headers,
-            timeout=30,
+    def get_failing_groups(push: Push, task_id: str, label: str) -> set[str]:
+        # mozci uses the tag to skip the suites which don't report group results
+        # (e.g. talos or gtest). It is set on all tasks rather than read from each
+        # task's definition, as those tasks have no group results anyway.
+        task = Task.create(
+            id=task_id, label=label, state="completed", tags={"tests_grouped": "1"}
         )
-        response.raise_for_status()
-        group_results = response.json()
-        for task_id, label in labels.items():
-            if task_id in group_results:
-                groups.update(
-                    group for group, ok in group_results[task_id].items() if not ok
-                )
-                continue
+        if not isinstance(task, TestTask):
+            return set()
 
-            # The group results are missing when the task did not report them (e.g.
-            # when it was aborted), or when Treeherder did not ingest them yet. In
-            # this case, take the groups of the failing tests from the errorsummary
-            # artifacts of the task. They are not used in general, as they also
-            # contain failures which passed on retry.
-            task = Task.create(id=task_id, label=label)
-            if isinstance(task, TestTask):
-                groups.update(task.failure_types)
+        # mozci takes the group results from Treeherder, or from the errorsummary
+        # artifacts of the task when Treeherder doesn't have them.
+        task.retrieve_results(push)
+        if task.results:
+            return {result.group for result in task.results if not result.ok}
+
+        # The group results are written when the suite ends, so they are missing
+        # when the task was aborted (e.g. it timed out). In this case, take the
+        # groups of the failing tests instead.
+        return set(task.failure_types)
+
+    pushes = {
+        push_id: Push(push_revs[push_id], branch=project) for push_id in labels_by_push
+    }
+    # There can be one artifact to download for each failing task, so they are
+    # retrieved in parallel.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+        futures = [
+            executor.submit(get_failing_groups, pushes[push_id], task_id, label)
+            for push_id, labels in labels_by_push.items()
+            for task_id, label in labels.items()
+        ]
+        groups: set[str] = set().union(*(future.result() for future in futures))
 
     known_tasks = set(test_scheduling.PastFailures("label", True).all_runnables)
     known_groups = set(test_scheduling.PastFailures("group", True).all_runnables)
@@ -720,7 +998,11 @@ def _get_recent_failures(project: str, rev: str) -> tuple[set[str], set[str]]:
             for task in map(test_scheduling.rename_task, tasks)
             if task in known_tasks
         },
-        {group for group in map(_normalize_group, groups) if group in known_groups},
+        {
+            group
+            for group in map(test_scheduling.normalize_group, groups)
+            if group in known_groups
+        },
     )
 
 
@@ -736,14 +1018,7 @@ def _analyze_patch(
     """
     from bugbug_http import REPO_DIR
 
-    all_commits = repository.download_commits(
-        REPO_DIR,
-        revs=revs,
-        branch=branch,
-        save=False,
-        include_no_bug=True,
-        include_backouts=True,
-    )
+    all_commits = _get_commits(revs, branch, include_no_bug=True, include_backouts=True)
     commits = [commit for commit in all_commits if not commit["backsout"]]
 
     # On backouts, select the tasks and manifests which failed recently, as they
@@ -802,6 +1077,9 @@ def _analyze_patch(
 
     known_tasks = get_known_tasks()
     modified_paths = list(set(path for commit in commits for path in commit["files"]))
+    # The working directory is not updated to the pushed revisions, as it is slow, so the files
+    # are read at the head of the push.
+    head_rev = revs[-1].decode("ascii")
 
     tasks = (
         testlabelselect_model.select_tests(
@@ -811,7 +1089,7 @@ def _analyze_patch(
         else {}
     )
     for task in test_scheduling.find_tasks_for_paths(
-        REPO_DIR, known_tasks, modified_paths
+        REPO_DIR, known_tasks, modified_paths, head_rev
     ):
         tasks[task] = 1.0
     for task in backout_tasks:
@@ -855,7 +1133,9 @@ def _analyze_patch(
         for group, confidence in groups.items()
         if very_high_confidence is not None and confidence >= very_high_confidence
     }
-    for group in test_scheduling.find_manifests_for_paths(REPO_DIR, modified_paths):
+    for group in test_scheduling.find_manifests_for_paths(
+        REPO_DIR, modified_paths, head_rev
+    ):
         groups[group] = 1.0
         risks[group] = 1.0
         very_likely_groups.add(group)
@@ -894,7 +1174,19 @@ def _analyze_patch(
     data = {
         "tasks": tasks,
         "groups": groups,
-        "config_groups": config_groups,
+        # The taskgraph matches the labels (without chunk number) of its tasks with the ones of the
+        # tasks of the selected configs (a group without any runs on all configs, see
+        # select_configs).
+        "config_groups": {
+            group: (
+                "*" not in configs
+                and testconfigselect.task_labels(
+                    get_live_tasks(), group, configs, get_new_tasks()
+                )
+            )
+            or ["*"]
+            for group, configs in config_groups.items()
+        },
         "reduced_tasks": {t: c for t, c in tasks.items() if t in reduced},
         "reduced_tasks_higher": {t: c for t, c in tasks.items() if t in reduced_higher},
         "known_tasks": known_tasks,

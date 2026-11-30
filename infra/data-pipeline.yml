@@ -7,7 +7,7 @@ tasks:
     hour: { $eval: "now[11:13]" }
     minute: { $eval: "now[14:16]" }
     second: { $eval: "now[17:19]" }
-    repository: https://github.com/mozilla/bugbug
+    repository: https://github.com/mozilla/ai-dev
     taskboot_image: mozilla/taskboot:0.5.3
   in:
     - ID: microannotate-generate-tokenize
@@ -774,6 +774,81 @@ tasks:
       metadata:
         name: bugbug performance regression commits export
         description: bugbug commit messages and diffs labeled with performance regressions
+        owner: bugbug-team@mozilla.com
+        source: ${repository}/raw/master/data-pipeline.yml
+
+    - ID: perf-commit-risk-scorer
+      created: { $fromNow: "" }
+      deadline: { $fromNow: "2 days" }
+      expires: { $fromNow: "1 year" }
+      provisionerId: proj-bugbug
+      workerType: compute-large
+      dependencies:
+        - commit-retrieval
+        - perf-alerts-retrieval
+      payload:
+        maxRunTime: 86400
+        image: mozilla/bugbug-perf-commit-risk:${version}
+        command:
+          - bugbug-data-perf-commit-risk
+          - --repo-dir=/cache/mozilla-central
+          - --refresh-repo
+          # Leaves time to refresh the clone, load the model and write the
+          # archive within maxRunTime; the next run scores the rest.
+          - --time-budget=20
+
+        artifacts:
+          public/perf_commit_risk.json.zst:
+            path: /data/perf_commit_risk.json.zst
+            type: file
+          public/perf_commit_risk.json.version:
+            path: /data/perf_commit_risk.json.version
+            type: file
+        cache:
+          bugbug-mercurial-repository: /cache
+      scopes:
+        - "docker-worker:cache:bugbug-mercurial-repository"
+        - "generic-worker:cache:bugbug-mercurial-repository"
+      routes:
+        - notify.email.bugbug-team@mozilla.com.on-failed
+        - index.project.bugbug.data_perf_commit_risk.${version}
+        - index.project.bugbug.data_perf_commit_risk.latest
+      metadata:
+        name: bugbug performance commit risk scorer
+        description: bugbug perf regression predictor risk scores of every autoland commit
+        owner: bugbug-team@mozilla.com
+        source: ${repository}/raw/master/data-pipeline.yml
+
+    - ID: perf-risk-calibration
+      created: { $fromNow: "" }
+      deadline: { $fromNow: "2 days" }
+      expires: { $fromNow: "1 year" }
+      provisionerId: proj-bugbug
+      workerType: compute-small
+      dependencies:
+        - perf-regressions-generator
+        - perf-commit-risk-scorer
+      payload:
+        maxRunTime: 3600
+        image: mozilla/bugbug-base:${version}
+        command:
+          - bugbug-data-perf-alerts
+          - calibrate
+
+        artifacts:
+          public/perf_risk_calibration.json.zst:
+            path: /data/perf_risk_calibration.json.zst
+            type: file
+          public/perf_risk_calibration.json.version:
+            path: /data/perf_risk_calibration.json.version
+            type: file
+      routes:
+        - notify.email.bugbug-team@mozilla.com.on-failed
+        - index.project.bugbug.data_perf_risk_calibration.${version}
+        - index.project.bugbug.data_perf_risk_calibration.latest
+      metadata:
+        name: bugbug performance risk score calibration
+        description: bugbug mapping from perf regression predictor risk scores to observed culprit rates
         owner: bugbug-team@mozilla.com
         source: ${repository}/raw/master/data-pipeline.yml
 
@@ -1928,8 +2003,8 @@ tasks:
           - "-cx"
           - "apt-get -qq update &&
             apt-get -qq install -y redis-server &&
-            git clone --quiet ${repository} &&
-            cd bugbug &&
+            git clone --quiet ${repository} ai-dev &&
+            cd ai-dev &&
             git -c advice.detachedHead=false checkout ${version} &&
             python -c 'import os; print(os.environ.keys())' &&
             bash ./scripts/integration_test.sh"
@@ -1960,8 +2035,8 @@ tasks:
         command:
           - "/bin/sh"
           - "-cxe"
-          - "git clone --quiet ${repository} &&
-            cd bugbug &&
+          - "git clone --quiet ${repository} ai-dev &&
+            cd ai-dev &&
             git -c advice.detachedHead=false checkout ${version} &&
             python infra/set_hook_version.py ${version} infra/taskcluster-hook-check-models-start.json &&
             taskboot --target . build-hook infra/taskcluster-hook-check-models-start.json project-bugbug bugbug-checks"
@@ -1991,8 +2066,8 @@ tasks:
         command:
           - "/bin/sh"
           - "-cxe"
-          - "git clone --quiet ${repository} &&
-            cd bugbug &&
+          - "git clone --quiet ${repository} ai-dev &&
+            cd ai-dev &&
             git -c advice.detachedHead=false checkout ${version} &&
             python infra/set_hook_version.py ${version} infra/taskcluster-hook-classify-patch.json &&
             taskboot --target . build-hook infra/taskcluster-hook-classify-patch.json project-bugbug bugbug-classify-patch"
@@ -2024,8 +2099,8 @@ tasks:
         command:
           - "/bin/sh"
           - "-cxe"
-          - "git clone --quiet ${repository} &&
-            cd bugbug &&
+          - "git clone --quiet ${repository} ai-dev &&
+            cd ai-dev &&
             git -c advice.detachedHead=false checkout ${version} &&
             python infra/set_hook_version.py ${version} infra/taskcluster-hook-landings-risk-report.json &&
             taskboot --target . build-hook infra/taskcluster-hook-landings-risk-report.json project-bugbug bugbug-landings-risk-report"
@@ -2057,7 +2132,7 @@ tasks:
           - "/bin/sh"
           - "-cxe"
           - 'taskboot push-artifact &&
-            taskboot github-workflow-dispatch mozilla/bugbug docker-push.yml ${version} --inputs ''{"image_tag": "${version}"}'''
+            taskboot github-workflow-dispatch mozilla/ai-dev docker-push.yml ${version} --inputs ''{"image_tag": "${version}"}'''
       routes:
         - notify.email.bugbug-team@mozilla.com.on-failed
       metadata:
