@@ -36,6 +36,10 @@ const ACTION_PREVIEWS: Record<string, { label: string; fields: string[] }> = {
     label: "Revision preview",
     fields: ["title", "summary"],
   },
+  "github.submit_patch": {
+    label: "Pull request preview",
+    fields: ["title", "body"],
+  },
   "feedback.report_problem": {
     label: "Feedback preview",
     fields: ["title", "message"],

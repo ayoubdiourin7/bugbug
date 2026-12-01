@@ -14,7 +14,7 @@ import orjson
 import pytest
 from _pytest.monkeypatch import MonkeyPatch
 
-from bugbug import repository, test_scheduling
+from bugbug import db, repository, test_scheduling
 from bugbug.repository import CommitDict
 from bugbug.test_scheduling import (
     ConfigGroup,
@@ -198,6 +198,7 @@ def test_touched_together(monkeypatch: MonkeyPatch) -> None:
     update_touched_together_gen.send(Revision("commit4"))
 
     assert test_scheduling.get_touched_together("dom/file1.cpp", "dom/tests") == 2
+    test_scheduling.close_touched_together_db()
     assert test_scheduling.get_touched_together("dom/tests", "dom/file1.cpp") == 2
     assert test_scheduling.get_touched_together("dom", "dom/tests/manifest1.ini") == 2
     assert test_scheduling.get_touched_together("dom", "dom/tests") == 2
@@ -343,6 +344,82 @@ def test_touched_together_restart(monkeypatch: MonkeyPatch) -> None:
         test_scheduling.get_touched_together("layout", "dom/tests/manifest1.ini") == 1
     )
     assert test_scheduling.get_touched_together("layout", "dom/tests") == 1
+
+
+def test_touched_together_recent(monkeypatch: MonkeyPatch) -> None:
+    test_scheduling.touched_together = None
+
+    repository.path_to_component = {
+        "dom/file1.cpp": "Core::DOM",
+        "dom/tests/manifest1.ini": "Core::DOM",
+    }
+
+    def make_commit(node: str) -> CommitDict:
+        return (
+            repository.Commit(
+                node=node,
+                author="author1",
+                desc=node,
+                pushdate=datetime(2019, 1, 1),
+                bug_id=123,
+                backsout=[],
+                backedoutby="",
+                author_email="author1@mozilla.org",
+                reviewers=["reviewer1"],
+            )
+            .set_files(["dom/file1.cpp", "dom/tests/manifest1.ini"], {})
+            .to_dict()
+        )
+
+    def run(*end_revisions: str) -> None:
+        gen = test_scheduling.update_touched_together()
+        next(gen)
+        for end_revision in end_revisions:
+            gen.send(Revision(end_revision))
+        with contextlib.suppress(StopIteration):
+            gen.send(None)
+
+    def count() -> int:
+        result = test_scheduling.get_touched_together("dom/file1.cpp", "dom/tests")
+        test_scheduling.close_touched_together_db()
+        return result
+
+    def add_commits(start: int, end: int) -> None:
+        db.append(
+            repository.COMMITS_DB,
+            [make_commit(f"commit{i}") for i in range(start, end + 1)],
+        )
+
+    def fail_get_commits():
+        raise AssertionError("The whole commits DB should not be read")
+        yield
+
+    monkeypatch.setattr(test_scheduling, "TOUCHED_TOGETHER_RECENT_COMMITS", 4)
+    monkeypatch.setattr(test_scheduling, "TOUCHED_TOGETHER_RECENT_MARGIN", 1)
+
+    db.write(repository.COMMITS_DB, [])
+    add_commits(1, 2)
+    run("commit2")
+    assert count() == 2
+
+    # The last analyzed commit (commit2) is among the last 4 commits, after the margin: only
+    # those are read. A revision before it, in the margin, is found as already analyzed.
+    add_commits(3, 4)
+    with monkeypatch.context() as m:
+        m.setattr(repository, "get_commits", fail_get_commits)
+        run("commit1", "commit4")
+    assert count() == 4
+
+    # The last analyzed commit (commit4) isn't among the last 4 commits: all are read.
+    add_commits(5, 8)
+    run("commit8")
+    assert count() == 8
+
+    # The last analyzed commit (commit8) is among the last 4 commits, but in the margin: all are
+    # read.
+    add_commits(9, 11)
+    run("commit11")
+    assert count() == 11
 
 
 def test_touched_together_not_in_order(monkeypatch: MonkeyPatch) -> None:
@@ -1491,6 +1568,104 @@ def test_find_manifests_for_paths_rebuilt_when_needed(tmp_path) -> None:
     (tmp_path / "test" / "mochitest.toml").write_text('["test_a.html"]\n')
     assert find.manifests(["test/data/b.json"]) == set()
     assert manifest_by_path() is not initial
+
+
+def test_approximate_manifests_for_paths() -> None:
+    groups = [
+        "dom/battery/test/mochitest.toml",
+        "dom/battery/test/chrome.toml",
+        "dom/base/test/mochitest.toml",
+        "toolkit/content/tests/browser/browser.toml",
+        "testing/web-platform/tests/css/css-grid",
+        "testing/web-platform/tests/css/css-grid/subgrid",
+        "testing/web-platform/mozilla/tests/css/css-grid",
+    ]
+
+    def approximate(paths: list[str]) -> set[str]:
+        return test_scheduling.approximate_manifests_for_paths(paths, groups)
+
+    # The manifests in test subfolders close to a modified file.
+    assert approximate(["dom/battery/BatteryManager.cpp"]) == {
+        "dom/battery/test/mochitest.toml",
+        "dom/battery/test/chrome.toml",
+    }
+    # The manifests in the directory of a modified test (or of a modified manifest).
+    assert approximate(["dom/base/test/test_document.html"]) == {
+        "dom/base/test/mochitest.toml"
+    }
+    assert approximate(["toolkit/content/tests/browser/browser.toml"]) == {
+        "toolkit/content/tests/browser/browser.toml"
+    }
+    # Root-level files, and files far from any test, don't schedule anything.
+    assert approximate(["mach"]) == set()
+    assert approximate(["netwerk/base/nsIOService.cpp"]) == set()
+    # Not more than MAX_SIBLING_MANIFESTS manifests close to a modified file.
+    many = [
+        f"hub/component{i}/test/mochitest.toml"
+        for i in range(test_scheduling.MAX_SIBLING_MANIFESTS + 1)
+    ]
+    assert (
+        test_scheduling.approximate_manifests_for_paths(["hub/moz.build"], many)
+        == set()
+    )
+    assert test_scheduling.approximate_manifests_for_paths(
+        ["hub/moz.build"], many[:-1]
+    ) == set(many[:-1])
+
+    # The closest web-platform test directory containing a modified test or its expectations.
+    assert approximate(
+        ["testing/web-platform/tests/css/css-grid/subgrid/line-names-001.html"]
+    ) == {"testing/web-platform/tests/css/css-grid/subgrid"}
+    assert approximate(
+        ["testing/web-platform/meta/css/css-grid/grid-items/item-001.html.ini"]
+    ) == {"testing/web-platform/tests/css/css-grid"}
+    assert approximate(
+        ["testing/web-platform/mozilla/tests/css/css-grid/grid-001.html"]
+    ) == {"testing/web-platform/mozilla/tests/css/css-grid"}
+    assert approximate(["testing/web-platform/meta/css/css-grid/META.yml"]) == set()
+
+
+def test_get_gtest_folders(tmp_path) -> None:
+    for folder in ("dom/media/gtest", "xpcom/tests/gtest", "dom/media/webrtc"):
+        (tmp_path / folder).mkdir(parents=True)
+        (tmp_path / folder / "moz.build").touch()
+    # Without a moz.build file.
+    (tmp_path / "gfx" / "tests" / "gtest").mkdir(parents=True)
+
+    assert test_scheduling.get_gtest_folders(str(tmp_path)) == (
+        "dom/media/gtest",
+        "xpcom/tests/gtest",
+    )
+
+
+def test_approximate_tasks_for_paths() -> None:
+    tasks = [
+        "test-linux2404-64/opt-gtest-1proc",
+        "test-linux2404-64/opt-cppunit-1proc",
+        "build-linux64-rusttests/opt",
+        "test-linux2404-64/opt-mochitest-plain",
+    ]
+    gtest_folders = ("dom/media/gtest", "xpcom/tests/gtest")
+
+    def approximate(paths: list[str]) -> set[str]:
+        return test_scheduling.approximate_tasks_for_paths(paths, tasks, gtest_folders)
+
+    # A file in a gtest folder, or in a folder close to one.
+    assert approximate(["gfx/tests/gtest/TestColor.cpp"]) == {
+        "test-linux2404-64/opt-gtest-1proc"
+    }
+    assert approximate(["dom/media/CubebUtils.cpp"]) == {
+        "test-linux2404-64/opt-gtest-1proc"
+    }
+    assert approximate(["xpcom/base/nsCOMPtr.h"]) == set()
+    assert approximate(["mach"]) == set()
+    # A Rust file, and the cppunit infrastructure.
+    assert approximate(["servo/components/style/lib.rs"]) == {
+        "build-linux64-rusttests/opt"
+    }
+    assert approximate(["testing/runcppunittests.py"]) == {
+        "test-linux2404-64/opt-cppunit-1proc"
+    }
 
 
 def test_find_tasks_for_paths(tmp_path) -> None:

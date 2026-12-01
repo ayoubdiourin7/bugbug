@@ -19,7 +19,7 @@
       "description": "",
       "name": "BugBug classify patch",
       "owner": "mcastelluccio@mozilla.com",
-      "source": "https://github.com/mozilla/bugbug"
+      "source": "https://github.com/mozilla/ai-dev"
     },
     "payload": {
       "artifacts": {
@@ -66,6 +66,7 @@
       "index.project.bugbug.classify_patch.latest",
       "index.project.bugbug.classify_patch.diff.${payload['DIFF_ID']}"
     ],
+    "projectId": "bugbug",
     "schedulerId": "-",
     "scopes": ["assume:hook-id:project-bugbug/bugbug-classify-patch"],
     "tags": {},

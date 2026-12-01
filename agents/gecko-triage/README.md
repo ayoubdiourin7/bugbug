@@ -83,11 +83,11 @@ flowchart TD
 The agent never holds a Bugzilla key and never writes. It records actions; hackbot-api
 applies them as `hackbot@mozilla.tld` and tags every comment `gecko-triage`.
 
-| Mode          | Model auth                                                                                                                                                                                                                      | Bugzilla key                                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Cloud Run job | Workload Identity Federation, with no Anthropic API key. The deploy sets the `ANTHROPIC_FEDERATION_RULE_ID` and the other ids, and the runtime writes the token file (`libs/hackbot-runtime/hackbot_runtime/anthropic_wif.py`). | A shared broker secret from Secret Manager. The Hackbot deploy in mozilla/webservices-infra sets it. Only the broker holds it. |
-| Local, Docker | `ANTHROPIC_API_KEY` in the root `.env`                                                                                                                                                                                          | `BUGZILLA_API_KEY` in the root `.env`, given to the broker only                                                                |
-| Local, host   | `ANTHROPIC_API_KEY` when the shell sets it, else the Claude Code login                                                                                                                                                          | `BUGZILLA_API_KEY` in the broker's terminal                                                                                    |
+| Mode          | Model auth                                                                                                                                                                                                            | Bugzilla key                                                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Cloud Run job | Workload Identity Federation, with no Anthropic API key. The deploy sets the `ANTHROPIC_FEDERATION_RULE_ID` and the other ids, and the runtime writes the token file (`libs/hackbot-runtime/hackbot_runtime/wif.py`). | A shared broker secret from Secret Manager. The Hackbot deploy in mozilla/webservices-infra sets it. Only the broker holds it. |
+| Local, Docker | `ANTHROPIC_API_KEY` in the root `.env`                                                                                                                                                                                | `BUGZILLA_API_KEY` in the root `.env`, given to the broker only                                                                |
+| Local, host   | `ANTHROPIC_API_KEY` when the shell sets it, else the Claude Code login                                                                                                                                                | `BUGZILLA_API_KEY` in the broker's terminal                                                                                    |
 
 In every mode, the broker serves only read tools. The bot account reads only public bugs,
 and later the Hackbot Bugzilla proxy controls which bugs a key can read. For a local run,
@@ -297,7 +297,7 @@ that need a local machine. The skills' wiki steps are switched off. The session 
 write its investigation file, and the write guard allows writes only under `/tmp`. A
 PreToolUse hook refuses Write and Edit on any other path. The job container discards the
 file. On the host, it stays in /tmp. The image also has Node 24,
-`@firefox-devtools/profiler-cli@0.13.0`, `webspec-index` 0.14.0, `socorro-cli` 0.6.0 and,
+`@firefox-devtools/profiler-cli@0.14.0`, `webspec-index` 0.14.0, `socorro-cli` 0.6.0 and,
 on amd64, `treeherder-cli` 0.3.1, from their release builds (installed by
 `cargo-binstall`), and Debian's `ffmpeg`.
 

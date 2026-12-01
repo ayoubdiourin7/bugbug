@@ -245,6 +245,13 @@ class GitUpliftSource(BaseModel):
         pattern=FULL_SHA_PATTERN, description="Full git commit SHA to cherry-pick."
     )
 
+    # The Phabricator revision the commit landed from, so the agent can name it
+    # by its D-number rather than by its position in the stack.
+    revision_id: int | None = Field(
+        default=None,
+        description="Phabricator revision id (the D-number) the commit landed from.",
+    )
+
 
 class PhabricatorUpliftSource(BaseModel):
     """A patch to uplift, identified by a Phabricator revision.
@@ -274,25 +281,31 @@ UpliftSource = Annotated[
 
 
 class DatasetEvalInputs(AgentInputs):
-    """Inputs for dataset-eval: one experiment over an eval dataset."""
+    """Inputs for dataset-eval: one experiment over an eval dataset.
+
+    An input left unset takes the agent's default.
+    """
 
     # Weave dataset ref, pinned by version (`name:digest`).
     dataset: str
     agent: Literal["prompt-executor"] = "prompt-executor"
-    harness: Literal["claude_code", "codex"] = "claude_code"
+    harness: Literal[
+        "claude_code", "codex", "oh_my_pi", "opencode", "deepseek_harness"
+    ] = "claude_code"
     model: str | None = None
     effort: str | None = None
     reps: Annotated[int, Field(ge=1)] = 1
     # Row ids to run; all when empty.
     tasks: list[str] = []
-    example_timeout_min: Annotated[int, Field(ge=1)] = 30
+    example_timeout_min: Annotated[int | None, Field(ge=1)] = None
     judge_model: str | None = None
+    judge_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     # Weave prompt ref with the judge's rubric.
     judge_rubric: str
     # Appended to the experiment's name, for what its configuration doesn't show.
     label: Annotated[str | None, Field(max_length=64)] = None
     # Where the evaluation and traces are logged.
-    weave_project: str = "moz-bugbug/hackbot-evals"
+    weave_project: str | None = None
 
 
 class UpliftInputs(AgentInputs):

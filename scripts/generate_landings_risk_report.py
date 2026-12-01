@@ -143,7 +143,12 @@ class LandingsRiskReportGenerator(object):
 
         logger.info("Updating commits DB...")
 
-        latest_commit = collections.deque(repository.get_commits(), maxlen=1).pop()
+        # Start after the last commit of the DB, not the last filtered one, or the commits after it
+        # that are filtered out (e.g. backouts) would be mined (and added to the DB) again.
+        latest_commit = repository.get_last_commit(
+            include_no_bug=True, include_backouts=True, include_ignored=True
+        )
+        assert latest_commit is not None
 
         repository.download_commits(
             repo_dir,
@@ -1859,7 +1864,7 @@ Last 3 months: {format_maintenance_effectiveness(relativedelta(months=3))}
 
 Find the full report with fancy charts at [https://changes.moz.tools/team.html?{report_url_querystring}](https://changes.moz.tools/team.html?{report_url_querystring}).
 
-Report bugs or enhancement requests on [https://github.com/mozilla/bugbug](https://github.com/mozilla/bugbug) or to [mcastelluccio@mozilla.com](mailto:mcastelluccio@mozilla.com).
+Report bugs or enhancement requests on [https://github.com/mozilla/ai-dev](https://github.com/mozilla/ai-dev) or to [mcastelluccio@mozilla.com](mailto:mcastelluccio@mozilla.com).
 """
             )
 
