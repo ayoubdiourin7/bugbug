@@ -165,6 +165,7 @@ async def create_run(
 
     run_id = uuid.uuid7()
     results_prefix = gcs.run_prefix(str(run_id))
+    dumped_inputs = inputs.model_dump(mode="json")
 
     claim = (
         pg_insert(Run)
@@ -172,8 +173,8 @@ async def create_run(
             run_id=run_id,
             agent=agent.name,
             status=RunStatus.pending.value,
-            inputs=inputs.model_dump(mode="json"),
-            bug_id=getattr(inputs, "bug_id", None),
+            inputs=dumped_inputs,
+            bug_id=dumped_inputs.get("bug_id"),
             requested_by=on_behalf_of,
             requested_via=requested_via,
             source=source,
