@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 from app.routers import runs as runs_router
-from app.schemas import RunStatus
+from app.schemas import RunStatus, Source
 from sqlalchemy.dialects import postgresql
 
 
@@ -158,3 +158,9 @@ async def test_list_bug_runs_filters_by_bug_id():
     params = db.stmt.compile(dialect=postgresql.dialect()).params
     assert 1846789 in params.values()
     assert len(result.runs) == 1
+
+
+async def test_list_bug_runs_returns_source():
+    db = _CapturingDB([_fake_run(source=Source.bugzilla)])
+    result = await runs_router.list_bug_runs(bug_id=1846789, db=db)
+    assert result.runs[0].source == Source.bugzilla

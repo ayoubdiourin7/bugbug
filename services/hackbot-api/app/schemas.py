@@ -94,6 +94,7 @@ class RunDoc(BaseModel):
     inputs: dict[str, Any]
     requested_by: str | None = None
     requested_via: str | None = None
+    source: Source | None = None
     dedupe_key: str | None = None
     created_at: datetime
     updated_at: datetime
