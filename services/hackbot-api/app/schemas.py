@@ -105,8 +105,20 @@ class RunDoc(BaseModel):
     error: str | None = None
 
 
+class BugRun(BaseModel):
+    run_id: UUID
+    agent: str
+    status: RunStatus
+    source: Source | None = None
+    bug_id: int
+    revision_id: int | None = None
+    requester: str | None = None
+    created_at: datetime
+    updated_at: datetime
+
+
 class BugRuns(BaseModel):
-    runs: list[RunDoc]
+    runs: list[BugRun]
 
 
 # --- Per-agent input schemas ---

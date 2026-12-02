@@ -22,6 +22,9 @@ class _Result:
     def scalars(self):
         return self._rows
 
+    def all(self):
+        return self._rows
+
 
 class _CapturingDB:
     """Records the statement passed to execute() and returns canned rows."""
@@ -151,16 +154,17 @@ def test_list_runs_ignores_blank_requested_by(client, db, raw):
     assert "WHERE" not in _sql(db.stmt)
 
 
-async def test_list_bug_runs_filters_by_bug_id():
-    db = _CapturingDB([_fake_run()])
+async def test_list_bug_runs_returns_what_bugzilla_shows():
+    run = _fake_run(
+        bug_id=1846789,
+        source=Source.phabricator,
+        inputs={"bug_id": 1846789, "revision_id": 218404},
+    )
+    db = _CapturingDB([(run, "someone@mozilla.com")])
     result = await runs_router.list_bug_runs(bug_id=1846789, db=db)
     assert "runs.bug_id =" in _sql(db.stmt)
-    params = db.stmt.compile(dialect=postgresql.dialect()).params
-    assert 1846789 in params.values()
-    assert len(result.runs) == 1
-
-
-async def test_list_bug_runs_returns_source():
-    db = _CapturingDB([_fake_run(source=Source.bugzilla)])
-    result = await runs_router.list_bug_runs(bug_id=1846789, db=db)
-    assert result.runs[0].source == Source.bugzilla
+    assert 1846789 in db.stmt.compile(dialect=postgresql.dialect()).params.values()
+    (bug_run,) = result.runs
+    assert bug_run.source == Source.phabricator
+    assert bug_run.revision_id == 218404
+    assert bug_run.requester == "someone@mozilla.com"

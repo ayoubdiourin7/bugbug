@@ -20,12 +20,13 @@ from app.agents import AGENT_REGISTRY, AgentSpec, model_to_env
 from app.auth import require_api_key
 from app.config import settings
 from app.database.connection import get_db
-from app.database.models import Run, RunAction
+from app.database.models import Account, Run, RunAction
 from app.hackbot_client import get_hackbot_client
 from app.jobs import ExecutionStatus
 from app.schemas import (
     AgentDescriptor,
     ArtifactRef,
+    BugRun,
     BugRuns,
     IdentityProvider,
     RunActionDoc,
@@ -304,12 +305,28 @@ async def list_bug_runs(
     bug_id: int, db: Annotated[AsyncSession, Depends(get_db)]
 ) -> BugRuns:
     stmt = (
-        select(Run)
+        select(Run, Account.username)
+        .outerjoin(Account, Account.id == Run.account_id)
         .where(Run.bug_id == bug_id)
         .order_by(Run.created_at.desc(), Run.run_id.desc())
     )
     result = await db.execute(stmt)
-    return BugRuns(runs=[RunDoc.model_validate(r) for r in result.scalars()])
+    return BugRuns(
+        runs=[
+            BugRun(
+                run_id=run.run_id,
+                agent=run.agent,
+                status=run.status,
+                source=run.source,
+                bug_id=run.bug_id,
+                revision_id=run.inputs.get("revision_id"),
+                requester=username,
+                created_at=run.created_at,
+                updated_at=run.updated_at,
+            )
+            for run, username in result.all()
+        ]
+    )
 
 
 @router.get("/runs/{run_id}")
