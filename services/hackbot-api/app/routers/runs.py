@@ -300,6 +300,25 @@ async def list_runs(
     return [RunDoc.model_validate(r) for r in result.scalars()]
 
 
+_SOURCE_LABELS = {
+    Source.ui: "Hackbot UI",
+    Source.bugzilla: "Bugzilla",
+    Source.phabricator: "Phabricator",
+    Source.github: "GitHub",
+    Source.slack: "Slack",
+}
+
+
+def _origin_note(source: Source | None, username: str | None) -> str:
+    if source is None:
+        return "Hackbot"
+    label = _SOURCE_LABELS.get(source, source.value)
+    if not username:
+        return label
+    # Google usernames are still emails
+    return f"{label} by :{username.split('@')[0]}"
+
+
 @router.get("/bugs/{bug_id}/runs")
 async def list_bug_runs(
     bug_id: int, db: Annotated[AsyncSession, Depends(get_db)]
@@ -318,9 +337,8 @@ async def list_bug_runs(
                 agent=run.agent,
                 status=run.status,
                 source=run.source,
+                origin_note=_origin_note(run.source, username),
                 bug_id=run.bug_id,
-                revision_id=run.inputs.get("revision_id"),
-                requester=username,
                 created_at=run.created_at,
                 updated_at=run.updated_at,
             )
