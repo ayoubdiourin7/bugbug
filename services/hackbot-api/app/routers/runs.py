@@ -316,7 +316,7 @@ def _origin_note(source: Source | None, username: str | None) -> str:
     if not username:
         return label
     # Google usernames are still emails
-    return f"{label} by :{username.split('@')[0]}"
+    return f"{label} by {username.split('@')[0]}"
 
 
 @router.get("/bugs/{bug_id}/runs")

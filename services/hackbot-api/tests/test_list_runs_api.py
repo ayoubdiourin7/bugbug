@@ -157,8 +157,8 @@ def test_list_runs_ignores_blank_requested_by(client, db, raw):
 @pytest.mark.parametrize(
     "source, username, origin_note",
     [
-        (Source.bugzilla, "jdoe", "Bugzilla by :jdoe"),
-        (Source.ui, "someone@mozilla.com", "Hackbot UI by :someone"),
+        (Source.bugzilla, "jdoe", "Bugzilla by jdoe"),
+        (Source.ui, "someone@mozilla.com", "Hackbot UI by someone"),
         (Source.phabricator, None, "Phabricator"),
         (None, None, "Hackbot"),
     ],
