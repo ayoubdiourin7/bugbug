@@ -17,7 +17,7 @@ from typing import Annotated
 from agent_tools.registry import ToolError, tool, tools_in
 from pydantic import Field
 
-from hackbot_runtime.actions.recorder import ActionHook, ActionsRecorder, confirmation
+from hackbot_runtime.actions.recorder import ActionsRecorder, confirmation
 
 SUBMIT_PATCH_ACTION_TYPE = "phabricator.submit_patch"
 UPDATE_PATCH_ACTION_TYPE = "phabricator.update_patch"
@@ -204,16 +204,6 @@ async def update_patch(
     return confirmation(action)
 
 
-def mark_comments_done_hook(revision_id: int, comment_phids: list[str]) -> ActionHook:
-    """Make an update of ``revision_id`` also mark ``comment_phids`` as done."""
-
-    def hook(action: dict) -> None:
-        if action["params"]["revision_id"] == revision_id:
-            action["params"]["comment_phids"] = comment_phids
-
-    return hook
-
-
 @tool
 async def add_comment(
     recorder: ActionsRecorder,
@@ -235,6 +225,39 @@ async def add_comment(
     action = recorder.record(
         "phabricator.add_comment",
         {"revision_id": revision_id, "text": text},
+        reasoning=reasoning,
+    )
+    return confirmation(action)
+
+
+@tool
+async def mark_inline_comments_done(
+    recorder: ActionsRecorder,
+    revision_id: Annotated[
+        int,
+        Field(description="Differential revision the comments are on (the D number)."),
+    ],
+    comment_phids: Annotated[
+        list[str],
+        Field(
+            description=(
+                "The 'comment_phid' of each inline comment to mark as done, as "
+                "returned by get_revision_comments."
+            )
+        ),
+    ],
+    reasoning: Annotated[
+        str, Field(description="Why these comments are done (for audit log).")
+    ],
+) -> str:
+    """Record marking inline comments on a Phabricator revision as done.
+
+    Recorded into the run summary for human review; nothing is changed on
+    Phabricator during the run.
+    """
+    action = recorder.record(
+        "phabricator.mark_inline_comments_done",
+        {"revision_id": revision_id, "comment_phids": comment_phids},
         reasoning=reasoning,
     )
     return confirmation(action)

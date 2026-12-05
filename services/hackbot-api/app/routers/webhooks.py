@@ -185,7 +185,6 @@ async def phabricator_webhook(
             "bug_id": detected.bug_id,
             "revision_id": detected.revision_id,
             "comment": detected.comment,
-            "inline_comment_phids": detected.inline_comment_phids,
         },
         dedupe_key=f"phab-txn:{detected.anchor_phid}",
     )

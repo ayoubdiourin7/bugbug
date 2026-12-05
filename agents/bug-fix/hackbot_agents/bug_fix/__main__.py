@@ -10,7 +10,6 @@ class AgentInputs(BaseSettings):
     broker_url: str
     revision_id: int | None = None
     comment: str | None = None
-    inline_comment_phids: list[str] | None = None
     bugzilla_needinfo_flag_id: int | None = None
     model: str | None = None
     max_turns: int | None = None
@@ -78,7 +77,6 @@ async def main(ctx: HackbotContext) -> BugFixResult:
         bug=inputs.bug_id,
         revision_id=inputs.revision_id,
         comment=inputs.comment,
-        inline_comment_phids=inputs.inline_comment_phids,
         bugzilla_needinfo_flag_id=inputs.bugzilla_needinfo_flag_id,
         model=inputs.model,
         max_turns=inputs.max_turns,

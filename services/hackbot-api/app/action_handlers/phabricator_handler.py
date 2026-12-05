@@ -230,6 +230,29 @@ class AddCommentHandler:
         )
 
 
+class MarkInlineCommentsDoneHandler:
+    async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
+        revision_id = params["revision_id"]
+        try:
+            await _conduit_request(
+                "differential.revision.edit",
+                objectIdentifier=revision_id,
+                transactions=[
+                    {
+                        "type": "inline.done",
+                        "value": {"commentPHID": phid, "done": True},
+                    }
+                    for phid in params["comment_phids"]
+                ],
+            )
+        except Exception as exc:
+            log.exception(
+                "Failed to mark inline comments done on revision D%s", revision_id
+            )
+            return ActionResult.failed(str(exc))
+        return ActionResult.ok()
+
+
 class SubmitPatchHandler:
     """Applies ``phabricator.submit_patch``: the diff becomes a new revision.
 
@@ -369,14 +392,6 @@ class UpdatePatchHandler:
             if params.get("test_plan"):
                 test_plan = params["test_plan"]
                 transactions.append({"type": "testPlan", "value": test_plan})
-            if params.get("comment_phids"):
-                transactions.extend(
-                    {
-                        "type": "inline.done",
-                        "value": {"commentPHID": phid, "done": True},
-                    }
-                    for phid in params["comment_phids"]
-                )
 
             await _conduit_request(
                 "differential.revision.edit",

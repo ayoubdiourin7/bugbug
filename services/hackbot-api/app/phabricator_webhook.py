@@ -48,7 +48,6 @@ class HackbotMention:
     comment_id: int
     comment_type: Literal["regular", "inline"]
     transaction_phid: str
-    comment_phid: str
     diff_id: int | None = None
 
 
@@ -60,7 +59,6 @@ class DetectedMention(NamedTuple):
     bug_id: int
     # Identifies the submission across webhook retries.
     anchor_phid: str
-    inline_comment_phids: list[str]
 
 
 def triggering_transaction_phids(payload: dict) -> list[str]:
@@ -117,7 +115,6 @@ def find_hackbot_mentions(
                         "inline" if transaction["type"] == "inline" else "regular"
                     ),
                     transaction_phid=transaction["phid"],
-                    comment_phid=comment["phid"],
                     diff_id=diff_id,
                 )
             )
@@ -232,11 +229,6 @@ async def detect_mention_and_revision(
         )
         return None
     comment = "\n\n".join(_format_comment(mention) for mention in authorized_mentions)
-    inline_comment_phids = [
-        mention.comment_phid
-        for mention in authorized_mentions
-        if mention.comment_type == "inline"
-    ]
 
     revision_id, bug_id = await resolve_revision(client, object_phid)
     if revision_id is None:
@@ -255,5 +247,4 @@ async def detect_mention_and_revision(
         revision_id=revision_id,
         bug_id=bug_id,
         anchor_phid=anchor_transaction_phid(authorized_mentions),
-        inline_comment_phids=inline_comment_phids,
     )

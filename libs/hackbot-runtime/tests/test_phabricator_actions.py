@@ -171,15 +171,3 @@ async def test_add_comment_records_revision_and_text():
     assert action["type"] == "phabricator.add_comment"
     assert action["params"]["revision_id"] == 42
     assert action["params"]["text"].startswith("Here is the answer.")
-
-
-async def test_update_of_the_triggering_revision_marks_its_comments_done():
-    rec = ActionsRecorder()
-    rec.add_hook(
-        "phabricator.update_patch",
-        phabricator.mark_comments_done_hook(42, ["PHID-XCMT-1"]),
-    )
-    await phabricator.update_patch(rec, revision_id=42, reasoning="r")
-    await phabricator.update_patch(rec, revision_id=7, reasoning="r")
-    assert rec.actions[0]["params"]["comment_phids"] == ["PHID-XCMT-1"]
-    assert "comment_phids" not in rec.actions[1]["params"]
