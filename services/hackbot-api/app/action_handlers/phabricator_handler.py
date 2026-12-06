@@ -230,27 +230,33 @@ class AddCommentHandler:
         )
 
 
-class MarkInlineCommentsDoneHandler:
+def _inline_done(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "inline.done",
+            "value": {"commentPHID": params["comment_phid"], "done": True},
+        }
+    ]
+
+
+async def _edit_revision(
+    revision_id: int, transactions: list[dict[str, Any]]
+) -> ActionResult:
+    try:
+        await _conduit_request(
+            "differential.revision.edit",
+            objectIdentifier=revision_id,
+            transactions=transactions,
+        )
+    except Exception as exc:
+        log.exception("Failed to edit revision D%s", revision_id)
+        return ActionResult.failed(str(exc))
+    return ActionResult.ok()
+
+
+class MarkInlineCommentDoneHandler:
     async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
-        revision_id = params["revision_id"]
-        try:
-            await _conduit_request(
-                "differential.revision.edit",
-                objectIdentifier=revision_id,
-                transactions=[
-                    {
-                        "type": "inline.done",
-                        "value": {"commentPHID": phid, "done": True},
-                    }
-                    for phid in params["comment_phids"]
-                ],
-            )
-        except Exception as exc:
-            log.exception(
-                "Failed to mark inline comments done on revision D%s", revision_id
-            )
-            return ActionResult.failed(str(exc))
-        return ActionResult.ok()
+        return await _edit_revision(params["revision_id"], _inline_done(params))
 
 
 class SubmitPatchHandler:

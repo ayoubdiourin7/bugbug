@@ -231,33 +231,33 @@ async def add_comment(
 
 
 @tool
-async def mark_inline_comments_done(
+async def mark_inline_comment_done(
     recorder: ActionsRecorder,
     revision_id: Annotated[
         int,
-        Field(description="Differential revision the comments are on (the D number)."),
+        Field(description="Differential revision the comment is on (the D number)."),
     ],
-    comment_phids: Annotated[
-        list[str],
+    comment_phid: Annotated[
+        str,
         Field(
             description=(
-                "The 'comment_phid' of each inline comment to mark as done, as "
-                "returned by get_revision_comments."
+                "The 'comment_phid' of the inline comment, as returned by "
+                "get_revision_comments."
             )
         ),
     ],
     reasoning: Annotated[
-        str, Field(description="Why these comments are done (for audit log).")
+        str, Field(description="Why this comment is done (for audit log).")
     ],
 ) -> str:
-    """Record marking inline comments on a Phabricator revision as done.
+    """Record marking an inline comment on a Phabricator revision as done.
 
     Recorded into the run summary for human review; nothing is changed on
     Phabricator during the run.
     """
     action = recorder.record(
-        "phabricator.mark_inline_comments_done",
-        {"revision_id": revision_id, "comment_phids": comment_phids},
+        "phabricator.mark_inline_comment_done",
+        {"revision_id": revision_id, "comment_phid": comment_phid},
         reasoning=reasoning,
     )
     return confirmation(action)

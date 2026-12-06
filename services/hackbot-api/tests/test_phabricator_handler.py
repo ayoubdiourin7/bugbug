@@ -568,12 +568,12 @@ async def test_add_comment_posts_comment_transaction(monkeypatch):
     ]
 
 
-async def test_mark_inline_comments_done_sends_one_inline_done_per_comment(monkeypatch):
+async def test_mark_inline_comment_done_edits_the_revision(monkeypatch):
     fake, calls = _fake_conduit({"differential.revision.edit": {"object": {"id": 42}}})
     monkeypatch.setattr(phabricator_handler, "_conduit_request", fake)
 
-    result = await phabricator_handler.MarkInlineCommentsDoneHandler().apply(
-        {"revision_id": 42, "comment_phids": ["PHID-XCMT-1", "PHID-XCMT-2"]},
+    result = await phabricator_handler.MarkInlineCommentDoneHandler().apply(
+        {"revision_id": 42, "comment_phid": "PHID-XCMT-1"},
         ApplyContext(
             run_id="run-1",
             agent="test-agent",
@@ -592,11 +592,7 @@ async def test_mark_inline_comments_done_sends_one_inline_done_per_comment(monke
                     {
                         "type": "inline.done",
                         "value": {"commentPHID": "PHID-XCMT-1", "done": True},
-                    },
-                    {
-                        "type": "inline.done",
-                        "value": {"commentPHID": "PHID-XCMT-2", "done": True},
-                    },
+                    }
                 ],
             },
         )
