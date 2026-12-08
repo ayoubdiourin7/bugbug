@@ -55,7 +55,7 @@ class FeedbackRequest(BaseModel):
 
     @model_validator(mode="after")
     def _require_rating_or_text(self) -> FeedbackRequest:
-        if self.rating is None and self.text is None:
+        if not self.rating and not self.text:
             raise ValueError("provide at least one of rating or text")
         return self
 

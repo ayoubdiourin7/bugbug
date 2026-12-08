@@ -41,7 +41,7 @@ async def submit_feedback(
         None,
     )
 
-    if feedback.rating is not None:
+    if feedback.rating:
         await db.execute(
             pg_insert(RunFeedbackRating)
             .values(
@@ -56,7 +56,7 @@ async def submit_feedback(
                 set_={"rating": feedback.rating, "updated_at": func.now()},
             )
         )
-    if feedback.text is not None:
+    if feedback.text:
         db.add(
             RunFeedbackComment(
                 run_id=feedback.run_id,
