@@ -3,7 +3,14 @@ from enum import Enum
 from typing import Annotated, Any, Literal, Union
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
 
 
 class RunStatus(str, Enum):
@@ -49,10 +56,15 @@ class FeedbackRequest(BaseModel):
     run_id: UUID
     action_id: int | None = None
     rating: FeedbackRating | None = None
-    text: NonEmptyStr | None = None
+    text: str | None = None
     identity_provider: IdentityProvider
     user_id: NonEmptyStr
     username: NonEmptyStr | None = None
+
+    @field_validator("text")
+    @classmethod
+    def _blank_text_is_none(cls, text: str | None) -> str | None:
+        return text if text and text.strip() else None
 
     @model_validator(mode="after")
     def _require_rating_or_text(self) -> FeedbackRequest:
