@@ -3,7 +3,7 @@ from enum import Enum
 from typing import Annotated, Any, Literal, Union
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 
 class RunStatus(str, Enum):
@@ -33,6 +33,31 @@ class IdentityProvider(str, Enum):
     phabricator = "phabricator"
     github = "github"
     slack = "slack"
+
+
+class FeedbackRating(str, Enum):
+    helpful = "helpful"
+    not_helpful = "not_helpful"
+
+
+NonEmptyStr = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
+class FeedbackRequest(BaseModel):
+    """A person's feedback on a run, or on one of its actions."""
+
+    run_id: UUID
+    action_id: int | None = None
+    rating: FeedbackRating | None = None
+    text: NonEmptyStr | None = None
+    user_id: NonEmptyStr
+    identity_provider: IdentityProvider | None = None
+
+    @model_validator(mode="after")
+    def _require_rating_or_text(self) -> FeedbackRequest:
+        if self.rating is None and self.text is None:
+            raise ValueError("provide at least one of rating or text")
+        return self
 
 
 class AgentInputs(BaseModel):
