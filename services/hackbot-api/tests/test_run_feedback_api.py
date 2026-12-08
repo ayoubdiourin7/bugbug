@@ -38,7 +38,7 @@ def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
     accounts = []
 
     async def fake_find_or_create_account(db, identity_provider, external_id, name):
-        accounts.append((identity_provider, external_id))
+        accounts.append((identity_provider, external_id, name))
         return 17
 
     monkeypatch.setattr(feedback, "find_or_create_account", fake_find_or_create_account)
@@ -51,11 +51,12 @@ def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
             "rating": "helpful",
             "text": "It edited the wrong file.",
             "user_id": "793376",
+            "username": "adiouri",
         },
     )
 
     assert response.status_code == 204
-    assert accounts == [(IdentityProvider.bugzilla, "793376")]
+    assert accounts == [(IdentityProvider.bugzilla, "793376", "adiouri")]
     (upsert,) = db.statements
     assert _statement_values(upsert, RunFeedbackRating.__table__) == {
         "run_id": RUN_ID,

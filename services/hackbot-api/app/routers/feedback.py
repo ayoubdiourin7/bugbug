@@ -38,7 +38,7 @@ async def submit_feedback(
         db,
         feedback.identity_provider or IdentityProvider(source.value),
         feedback.user_id,
-        None,
+        feedback.username,
     )
 
     if feedback.rating:

@@ -51,6 +51,7 @@ class FeedbackRequest(BaseModel):
     rating: FeedbackRating | None = None
     text: NonEmptyStr | None = None
     user_id: NonEmptyStr
+    username: NonEmptyStr | None = None
     identity_provider: IdentityProvider | None = None
 
     @model_validator(mode="after")
