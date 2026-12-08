@@ -50,9 +50,9 @@ class FeedbackRequest(BaseModel):
     action_id: int | None = None
     rating: FeedbackRating | None = None
     text: NonEmptyStr | None = None
+    identity_provider: IdentityProvider
     user_id: NonEmptyStr
     username: NonEmptyStr | None = None
-    identity_provider: IdentityProvider | None = None
 
     @model_validator(mode="after")
     def _require_rating_or_text(self) -> FeedbackRequest:

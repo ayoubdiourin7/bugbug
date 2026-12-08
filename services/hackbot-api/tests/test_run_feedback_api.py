@@ -50,6 +50,7 @@ def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
             "action_id": 42,
             "rating": "helpful",
             "text": "It edited the wrong file.",
+            "identity_provider": "bugzilla",
             "user_id": "793376",
             "username": "adiouri",
         },

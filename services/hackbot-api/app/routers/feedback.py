@@ -9,7 +9,7 @@ from app.accounts import find_or_create_account
 from app.auth import require_api_key
 from app.database.connection import get_db
 from app.database.models import Run, RunAction, RunFeedbackComment, RunFeedbackRating
-from app.schemas import FeedbackRequest, IdentityProvider, Source
+from app.schemas import FeedbackRequest, Source
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
@@ -36,7 +36,7 @@ async def submit_feedback(
 
     account_id = await find_or_create_account(
         db,
-        feedback.identity_provider or IdentityProvider(source.value),
+        feedback.identity_provider,
         feedback.user_id,
         feedback.username,
     )
