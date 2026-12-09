@@ -52,7 +52,9 @@ COMMITS_DB = "data/commits.json"
 COMMIT_EXPERIENCES_DB = "commit_experiences.lmdb.tar.zst"
 db.register(
     COMMITS_DB,
-    "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.data_commits.latest/artifacts/public/commits.json.zst",
+    utils.lazy_index_url(
+        "project.bugbug.data_commits.latest/artifacts/public/commits.json.zst"
+    ),
     25,
     [COMMIT_EXPERIENCES_DB],
 )
@@ -1245,9 +1247,13 @@ class Experiences:
     def __init__(self, save):
         self.save = save
 
+        self.lmdb_experiences: LMDBDict | None = None
         try:
+            self.lmdb_experiences = LMDBDict(
+                "data/commit_experiences.lmdb", readonly=not save
+            )
             self.db_experiences = shelve.Shelf(
-                LMDBDict("data/commit_experiences.lmdb", readonly=not save),
+                self.lmdb_experiences,
                 protocol=pickle.DEFAULT_PROTOCOL,
                 writeback=save,
             )
@@ -1259,6 +1265,16 @@ class Experiences:
 
         if not save:
             self.mem_experiences = {}
+
+    def close(self, commit: bool = True) -> None:
+        """Close the DB, saving the experiences, or discarding them when `commit` is False."""
+        if self.lmdb_experiences is None:
+            return
+        if not commit:
+            # The shelf would otherwise write back the experiences it cached.
+            self.db_experiences.cache.clear()
+            self.lmdb_experiences.close(commit=False)
+        self.db_experiences.close()
 
     def __contains__(self, key):
         if self.save:
@@ -1286,9 +1302,30 @@ class Experiences:
 def calculate_experiences(
     commits: Collection[Commit], first_pushdate: datetime, save: bool = True
 ) -> None:
-    logger.info("Analyzing seniorities from %d commits...", len(commits))
+    # The experiences can only be updated in the order of the push dates, while the commits can be
+    # in a different order: e.g. in a clone of autoland, which starts from a bundle of
+    # mozilla-central, the commits landed directly on mozilla-central can come before the autoland
+    # commits merged after them into mozilla-central, while they were pushed later to autoland.
+    # The sort is stable, so the commits pushed together keep their order.
+    commits = sorted(commits, key=lambda commit: commit.pushdate)
 
     experiences = Experiences(save)
+    try:
+        _calculate_experiences(experiences, commits, first_pushdate)
+    except Exception:
+        # Close the DB right away, as the exception can be kept (e.g. by Sentry) with the frames
+        # referencing it, and LMDB can't open it again in the process (or its forks) until then.
+        # Without saving the experiences of the commits before the failure, as they aren't added
+        # to the commits DB, so they'll be counted again when they are mined again.
+        experiences.close(commit=False)
+        raise
+    experiences.close()
+
+
+def _calculate_experiences(
+    experiences: Experiences, commits: Collection[Commit], first_pushdate: datetime
+) -> None:
+    logger.info("Analyzing seniorities from %d commits...", len(commits))
 
     for commit in tqdm(commits):
         key = f"first_commit_time${commit.author}"
@@ -2224,16 +2261,40 @@ def get_git_patch(
 
 
 def import_commits(repo_dir: str, base_rev: str, patch: bytes) -> list[bytes]:
-    """Import commits from a git format-patch style patches into a Mercurial repository."""
-    with hglib.open(repo_dir) as hg:
-        logger.info("Applying the patch ...")
-        hg.import_(patches=io.BytesIO(patch))
+    """Import commits from git format-patch style patches on top of `base_rev`.
 
-        revs = get_revs(hg, rev_start=f"children({base_rev})::.")
-        if not revs:
+    The working directory is not updated to `base_rev`, as it is slow: the patches are
+    applied and committed directly in the repository. Returns the nodes of the imported
+    commits, from the oldest to the newest.
+    """
+    with hglib.open(repo_dir) as hg:
+        # Import applies the patches on top of the parent of the working directory, so it is
+        # set to the base, without updating the files, and set back afterwards.
+        working_dir_parent = hg.log(revrange=b".")[0].node
+        hg.rawcommand(
+            hglib.util.cmdbuilder(b"debugsetparents", base_rev.encode("ascii"))
+        )
+        patch_io = io.BytesIO(patch)
+        try:
+            logger.info("Applying the patch ...")
+            # Like hg.import_, with the debug output to get the created commits.
+            out = hg.rawcommand(
+                hglib.util.cmdbuilder(b"import", bypass=True, debug=True, _=True),
+                prompt=lambda size, output: patch_io.readline(size),
+                input=patch_io.read,
+            )
+        finally:
+            hg.rawcommand(hglib.util.cmdbuilder(b"debugsetparents", working_dir_parent))
+
+        # The commits are not found from the tip, as other commits can be pulled at the
+        # same time.
+        created = re.findall(rb"^created ([0-9a-f]+)$", out, re.MULTILINE)
+        if not created:
             raise Exception("Failed to retrieve commits after applying patch")
 
-        return revs
+        # The created nodes are short hashes: an ambiguous prefix makes hg fail rather than
+        # return a wrong commit, and a collision is very unlikely.
+        return [commit.node for commit in hg.log(revrange=b"+".join(created))]
 
 
 if __name__ == "__main__":
