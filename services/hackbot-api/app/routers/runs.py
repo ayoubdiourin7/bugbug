@@ -28,6 +28,7 @@ from app.schemas import (
     ArtifactRef,
     BugRun,
     BugRuns,
+    Identity,
     IdentityProvider,
     RunActionDoc,
     RunDoc,
@@ -160,7 +161,12 @@ async def create_run(
     # the UI's email to a google account, as the migration did for past runs.
     if account_id is None and on_behalf_of:
         account_id = await find_or_create_account(
-            db, IdentityProvider.google, on_behalf_of, on_behalf_of
+            db,
+            Identity(
+                provider=IdentityProvider.google,
+                id=on_behalf_of,
+                email=on_behalf_of,
+            ),
         )
         source = Source.ui
 
