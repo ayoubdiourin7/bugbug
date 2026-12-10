@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 from collections.abc import Iterable
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from logging import getLogger
 
@@ -28,6 +29,17 @@ DB_SUMMARY_FIELDS = (
 class Retriever(object):
     def retrieve_bugs(self, limit: int | None = None) -> None:
         bugzilla.set_token(get_secret("BUGZILLA_TOKEN"))
+
+        # The commits DB is needed later to get the bug IDs linked to recent commits.
+        # Download it in the background while we work on the bugs DB.
+        # XXX: Temporarily avoid downloading the commits DB when a limit is set, to avoid the integration test fail when the commits DB is bumped.
+        executor = ThreadPoolExecutor(1)
+        commits_db_download = (
+            executor.submit(db.download, repository.COMMITS_DB)
+            if limit is None
+            else None
+        )
+        executor.shutdown(wait=False)
 
         last_modified = None
         db.download(bugzilla.BUGS_DB)
@@ -92,10 +104,8 @@ class Retriever(object):
             labelled_bug_ids = labelled_bug_ids[-limit:]
         logger.info("%d labelled bugs to download.", len(labelled_bug_ids))
 
-        # Get the commits DB, as we need it to get the bug IDs linked to recent commits.
-        # XXX: Temporarily avoid downloading the commits DB when a limit is set, to avoid the integration test fail when the commits DB is bumped.
-        if limit is None:
-            assert db.download(repository.COMMITS_DB)
+        if commits_db_download is not None:
+            assert commits_db_download.result()
 
         # Get IDs of bugs linked to commits (used for some commit-based models, e.g. backout and regressor).
         start_date = datetime.now() - relativedelta(years=3)
@@ -153,6 +163,7 @@ class Retriever(object):
         del db_bugs
 
         new_bugs = bugzilla.download_bugs(all_ids, existing_ids=kept_ids)
+        downloaded_bugs = list(new_bugs)
         requested_ids = set(all_ids_set)
 
         # Get regression_related_ids again (the set could have changed after downloading new bugs).
@@ -174,39 +185,38 @@ class Retriever(object):
             # The DB only contains bugs we requested, so these are not in the DB
             # and we can avoid scanning it.
             new_bugs = bugzilla.download_bugs(missing_ids, existing_ids=())
+            downloaded_bugs += new_bugs
 
         # Bugzilla sometimes returns bad data, which is correct on another attempt,
-        # so try to re-download inconsistent bugs, up to twice.
-        # We look for inconsistencies in all bugs first, then, on following passes,
-        # only in the freshly re-downloaded bugs (rollback modifies bugs in place, so
-        # we can't re-check the old copies, but these have already been written to the DB).
-        bugs_to_check: Iterable[bugzilla.BugDict] = bugzilla.get_bugs(
-            include_invalid=True,
-            include_additional_products=bugzilla.ADDITIONAL_PRODUCTS,
-        )
-        for _ in range(2):
-            inconsistent_bug_ids = {
-                bug["id"] for bug in bug_snapshot.get_inconsistencies(bugs_to_check)
-            }
-            if len(inconsistent_bug_ids) == 0:
-                break
-
+        # so re-download inconsistent bugs once.
+        # Bugs kept from the previous DB were already checked when they were downloaded,
+        # so we only check the bugs downloaded in this run (rollback modifies bugs in
+        # place, so this has to happen after we are done reading them above).
+        inconsistent_bug_ids = {
+            bug["id"] for bug in bug_snapshot.get_inconsistencies(downloaded_bugs)
+        }
+        del new_bugs
+        if inconsistent_bug_ids:
             logger.info(
                 "Re-downloading %d bugs, as they were inconsistent",
                 len(inconsistent_bug_ids),
             )
-            bugzilla.delete_bugs(lambda bug, ids=inconsistent_bug_ids: bug["id"] in ids)
-            bugs_to_check = bugzilla.download_bugs(
+            bugzilla.delete_bugs(lambda bug: bug["id"] in inconsistent_bug_ids)
+            redownloaded_bugs = bugzilla.download_bugs(
                 inconsistent_bug_ids, existing_ids=()
             )
-        else:
             logger.info(
                 "%d bugs are still inconsistent after re-downloading",
-                len(bug_snapshot.get_inconsistencies(bugs_to_check)),
+                len(bug_snapshot.get_inconsistencies(redownloaded_bugs)),
             )
+            # Replace the old copies of the re-downloaded bugs, which are no longer in the DB.
+            downloaded_bugs = [
+                bug for bug in downloaded_bugs if bug["id"] not in inconsistent_bug_ids
+            ] + redownloaded_bugs
 
         # TODO: Figure out why we have missing fields in the first place.
-        handle_missing_fields(["history", "comments"])
+        # As for inconsistencies, only the bugs downloaded in this run need to be checked.
+        handle_missing_fields(downloaded_bugs, ["history", "comments"])
 
         zstd_compress(bugzilla.BUGS_DB)
 
@@ -224,43 +234,42 @@ def get_regression_related_ids(bugs: Iterable[bugzilla.BugDict]) -> list[int]:
 
 
 def handle_missing_fields(
-    fields: list[str], trial_number: int = 1, max_tries: int = 2
+    bugs: list[bugzilla.BugDict], fields: list[str], max_tries: int = 2
 ) -> int:
     """Handle bugs that are missing a mandatory field.
 
-    This function will try to re-download the bugs that are missing any of the
-    given fields and delete them if they are still missing a field after the
+    This function will try to re-download the given bugs that are missing any of
+    the given fields and delete them if they are still missing a field after the
     maximum number of tries.
 
     Args:
+        bugs: The bugs to check.
         fields: The list of field names to check for.
-        trial_number: The current try number. It should be 1 on the first call.
         max_tries: The maximum number of tries to re-download the bugs.
 
     Returns:
         Number of bugs that were deleted.
     """
-    missing_field_bug_ids = {
-        bug["id"]
-        for bug in db.read(bugzilla.BUGS_DB)
-        if any(field not in bug for field in fields)
-    }
+    for trial_number in range(1, max_tries + 2):
+        missing_field_bug_ids = {
+            bug["id"] for bug in bugs if any(field not in bug for field in fields)
+        }
 
-    if not missing_field_bug_ids:
-        return 0
+        if not missing_field_bug_ids:
+            return 0
 
-    bugzilla.delete_bugs(lambda bug: bug["id"] in missing_field_bug_ids)
+        bugzilla.delete_bugs(lambda bug, ids=missing_field_bug_ids: bug["id"] in ids)
 
-    if trial_number <= max_tries:
+        if trial_number > max_tries:
+            break
+
         logger.info(
             "Re-downloading %d bugs, as they were missing the fields (re-trial %d of %d)",
             len(missing_field_bug_ids),
             trial_number,
             max_tries,
         )
-        bugzilla.download_bugs(missing_field_bug_ids, existing_ids=())
-
-        return handle_missing_fields(fields, trial_number + 1, max_tries)
+        bugs = bugzilla.download_bugs(missing_field_bug_ids, existing_ids=())
 
     logger.info(
         "Deleted %d bugs as we couldn't retrieve their missing fields",
