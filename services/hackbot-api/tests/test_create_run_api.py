@@ -8,7 +8,6 @@ GCS/Cloud Run collaborators are monkeypatched and the DB session is the shared
 `FakeSession`, so no GCP or Postgres is needed.
 """
 
-import base64
 import json
 import uuid
 from types import SimpleNamespace
@@ -63,7 +62,7 @@ def test_create_run_records_requested_via_from_caller(client, db):
 
 
 def _requester(**identity):
-    return base64.b64encode(json.dumps(identity).encode()).decode()
+    return json.dumps(identity)
 
 
 def test_create_run_records_the_account_and_source(client, db):
@@ -156,7 +155,7 @@ def test_create_run_finds_a_google_account_still_keyed_on_the_email(client, db):
 @pytest.mark.parametrize(
     "requester",
     [
-        "not base64!",
+        "not json",
         _requester(provider="bugzilla"),
         _requester(provider="pulse", id="560562"),
     ],

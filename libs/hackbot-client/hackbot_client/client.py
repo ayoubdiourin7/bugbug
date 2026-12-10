@@ -1,7 +1,6 @@
 """Small async client for the public Hackbot API."""
 
 import asyncio
-import base64
 from collections.abc import Mapping
 from types import TracebackType
 from typing import Any, Self
@@ -127,10 +126,9 @@ class HackbotClient:
         if source is not None:
             headers["Hackbot-Source"] = source.value
         if identity is not None:
-            # Headers are ASCII-only, so the JSON is base64-encoded.
-            headers["Hackbot-Requester"] = base64.b64encode(
-                identity.model_dump_json(exclude_none=True).encode()
-            ).decode()
+            headers["Hackbot-Requester"] = identity.model_dump_json(
+                exclude_none=True, ensure_ascii=True
+            )
 
         params = {} if dedupe_key is None else {"dedupe_key": dedupe_key}
 

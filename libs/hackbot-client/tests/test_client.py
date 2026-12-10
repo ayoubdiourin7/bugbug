@@ -1,6 +1,5 @@
 """Tests for the shared Hackbot client."""
 
-import base64
 import json
 from uuid import UUID
 
@@ -154,7 +153,8 @@ async def test_trigger_run_sends_who_triggered_the_run_and_from_where(monkeypatc
     )
 
     requester = captured["headers"].pop("Hackbot-Requester")
-    assert json.loads(base64.b64decode(requester)) == {
+    assert requester.isascii()
+    assert json.loads(requester) == {
         "provider": "bugzilla",
         "id": "560562",
         "nick": "josé",

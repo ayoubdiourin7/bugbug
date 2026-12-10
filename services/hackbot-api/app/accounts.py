@@ -1,6 +1,5 @@
 """Accounts: the people who trigger runs, one row per person per identity provider."""
 
-import base64
 from typing import Annotated
 
 from fastapi import Depends, Header, HTTPException
@@ -65,9 +64,9 @@ async def get_account_id(
         Header(
             alias="Hackbot-Requester",
             description=(
-                "The person who triggered the request, as base64-encoded JSON: "
-                "`provider` and `id` (their stable ID there), and optionally "
-                "`nick`, `name` and `email`."
+                "The person who triggered the request, as JSON with non-ASCII "
+                "characters escaped as `\\uXXXX`: `provider` and `id` (their "
+                "stable ID there), and optionally `nick`, `name` and `email`."
             ),
         ),
     ] = None,
@@ -80,13 +79,10 @@ async def get_account_id(
     if requester is None:
         return None
     try:
-        identity = Identity.model_validate_json(
-            base64.b64decode(requester, validate=True)
-        )
-    except (ValueError, ValidationError) as exc:
+        identity = Identity.model_validate_json(requester)
+    except ValidationError as exc:
         raise HTTPException(
             status_code=422,
-            detail="Hackbot-Requester must be base64-encoded JSON with a "
-            "provider and an id",
+            detail="Hackbot-Requester must be JSON with a provider and an id",
         ) from exc
     return await find_or_create_account(db, identity)
