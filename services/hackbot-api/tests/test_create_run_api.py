@@ -83,7 +83,7 @@ def test_create_run_records_the_account_and_source(client, db):
     assert db.account == {
         "identity_provider": "bugzilla",
         "external_id": "560562",
-        "username": "josé",
+        "nickname": "josé",
         "real_name": "José",
         "email": "jose@example.com",
     }
@@ -97,7 +97,7 @@ def test_create_run_links_the_ui_email_to_a_google_account(client, db):
     assert db.account == {
         "identity_provider": "google",
         "external_id": "someone@mozilla.com",
-        "username": None,
+        "nickname": "someone",
         "real_name": None,
         "email": "someone@mozilla.com",
     }
@@ -110,7 +110,7 @@ def test_create_run_reuses_a_returning_persons_account_without_writing_it(client
         id=5,
         identity_provider=IdentityProvider.bugzilla,
         external_id="560562",
-        username="alice",
+        nickname="alice",
     )
 
     _create(

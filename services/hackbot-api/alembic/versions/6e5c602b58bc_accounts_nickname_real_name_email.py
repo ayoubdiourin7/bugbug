@@ -1,4 +1,4 @@
-"""Store the real name and email of accounts.
+"""Store the nickname, real name and email of accounts.
 
 Revision ID: 6e5c602b58bc
 Revises: 02fe6380cd33
@@ -20,6 +20,9 @@ depends_on: Union[str, Sequence[str], None] = None
 
 def upgrade() -> None:
     """Upgrade schema."""
+    # `nickname` replaces `username`, which the previous release still writes
+    # while this one deploys, so it is dropped in a later migration.
+    op.add_column("accounts", sa.Column("nickname", sa.String(), nullable=True))
     op.add_column("accounts", sa.Column("real_name", sa.String(), nullable=True))
     op.add_column("accounts", sa.Column("email", sa.String(), nullable=True))
 
@@ -27,7 +30,7 @@ def upgrade() -> None:
     op.execute(
         """
         UPDATE accounts
-        SET email = external_id
+        SET email = external_id, nickname = split_part(external_id, '@', 1)
         WHERE identity_provider = 'google' AND strpos(external_id, '@') > 0
         """
     )
@@ -37,3 +40,4 @@ def downgrade() -> None:
     """Downgrade schema."""
     op.drop_column("accounts", "email")
     op.drop_column("accounts", "real_name")
+    op.drop_column("accounts", "nickname")

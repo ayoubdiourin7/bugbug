@@ -31,7 +31,7 @@ async def find_or_create_account(db: AsyncSession, identity: Identity) -> int:
     account = await db.scalar(same_person)
     if account:
         if identity.nick:
-            account.username = identity.nick
+            account.nickname = identity.nick
         if identity.name:
             account.real_name = identity.name
         if identity.email:
@@ -45,7 +45,7 @@ async def find_or_create_account(db: AsyncSession, identity: Identity) -> int:
         .values(
             identity_provider=identity.provider,
             external_id=identity.id,
-            username=identity.nick,
+            nickname=identity.nick,
             real_name=identity.name,
             email=identity.email,
         )
