@@ -1750,10 +1750,16 @@ def download_commits(
                 # Fixing https://github.com/mozilla/ai-dev/issues/3131
                 mp_context=mp.get_context("fork"),
             ) as executor:
-                # Large chunks reduce the overhead when mining many commits, but with few of them
-                # (e.g. when updating the DB) they would leave most processes idle: give several
-                # chunks to each process.
-                chunksize = max(1, min(64, commits_num // ((cpu_count or 1) * 4)))
+                # The chunk size balances two things:
+                # - exporting a patch is much faster when its parent's manifest is the one hg
+                #   has cached, i.e. when the previous commit mined by the process is its
+                #   parent, so chunks of contiguous commits should not be too small (only the
+                #   first commit of each chunk pays for rebuilding the manifest);
+                # - with several chunks per process, idle processes can pick up the remaining
+                #   chunks when some ranges contain slower commits.
+                chunksize = max(
+                    8, min(64, math.ceil(commits_num / ((cpu_count or 1) * 4)))
+                )
                 commits_iter = executor.map(_transform, commits, chunksize=chunksize)
                 commits_iter = tqdm(commits_iter, total=commits_num)
                 commits = tuple(commits_iter)
@@ -1768,6 +1774,7 @@ def download_commits(
 
     code_analysis_server.terminate()
 
+    logger.info("Calculating experiences...")
     calculate_experiences(commits, first_pushdate, save)
 
     logger.info("Applying final commits filtering...")
@@ -1779,6 +1786,8 @@ def download_commits(
         # The git hash is only stored in the DB, it isn't used by the callers.
         set_git_hash(commit_dicts)
         db.append(COMMITS_DB, commit_dicts)
+
+    logger.info("Mined %d commits.", len(commit_dicts))
 
     return tuple(
         filter_commits(
