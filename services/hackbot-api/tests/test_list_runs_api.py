@@ -162,7 +162,7 @@ def test_list_runs_ignores_blank_requested_by(client, db, raw):
         (Source.ui, "someone@mozilla.com", "Hackbot UI by someone"),
         (Source.phabricator, None, "Phabricator"),
         (Source.bugbot, None, "BugBot"),
-        (None, None, "Hackbot"),
+        (None, None, "-"),
     ],
 )
 async def test_list_bug_runs_returns_what_bugzilla_shows(source, username, origin_note):
