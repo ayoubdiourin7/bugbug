@@ -325,7 +325,7 @@ def _source_from_trigger(run: Run) -> Source | None:
 def _origin_note(run: Run, username: str | None) -> str:
     source = run.source or _source_from_trigger(run)
     if source is None:
-        return "Hackbot"
+        return "-"
     label = _SOURCE_LABELS.get(source, source.value)
     if not username:
         return label
