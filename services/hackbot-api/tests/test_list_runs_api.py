@@ -45,6 +45,7 @@ def _fake_run(**overrides):
         status="succeeded",
         inputs={"bug_id": 123},
         requested_by=None,
+        dedupe_key=None,
         created_at=datetime(2026, 7, 21, 12, 0, tzinfo=timezone.utc),
         updated_at=datetime(2026, 7, 21, 12, 5, tzinfo=timezone.utc),
         execution_name=None,

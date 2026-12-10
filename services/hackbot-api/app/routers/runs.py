@@ -310,15 +310,20 @@ _SOURCE_LABELS = {
 }
 
 
+# TODO: drop once every trigger records its source and old runs are backfilled
+def _source_from_trigger(run: Run) -> Source | None:
+    dedupe_key = run.dedupe_key or ""
+    if run.inputs.get("bugzilla_needinfo_flag_id"):
+        return Source.bugzilla
+    if run.inputs.get("revision_id") and dedupe_key.startswith("phab-txn:"):
+        return Source.phabricator
+    if dedupe_key.startswith("frontend-triage-run:"):
+        return Source.slack
+    return None
+
+
 def _origin_note(run: Run, username: str | None) -> str:
-    source = run.source
-    # TODO: drop once Phabricator runs record their source and old runs are backfilled
-    if (
-        source is None
-        and run.inputs.get("revision_id")
-        and (run.dedupe_key or "").startswith("phab-txn:")
-    ):
-        source = Source.phabricator
+    source = run.source or _source_from_trigger(run)
     if source is None:
         return "Hackbot"
     label = _SOURCE_LABELS.get(source, source.value)
