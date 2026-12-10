@@ -310,7 +310,15 @@ _SOURCE_LABELS = {
 }
 
 
-def _origin_note(source: Source | None, username: str | None) -> str:
+def _origin_note(run: Run, username: str | None) -> str:
+    source = run.source
+    # TODO: drop once Phabricator runs record their source and old runs are backfilled
+    if (
+        source is None
+        and run.inputs.get("revision_id")
+        and (run.dedupe_key or "").startswith("phab-txn:")
+    ):
+        source = Source.phabricator
     if source is None:
         return "Hackbot"
     label = _SOURCE_LABELS.get(source, source.value)
@@ -338,7 +346,7 @@ async def list_bug_runs(
                 agent=run.agent,
                 status=run.status,
                 source=run.source,
-                origin_note=_origin_note(run.source, username),
+                origin_note=_origin_note(run, username),
                 bug_id=run.bug_id,
                 created_at=run.created_at,
                 updated_at=run.updated_at,
