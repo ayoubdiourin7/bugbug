@@ -76,12 +76,7 @@ async def submit_patch(
     ],
     test_plan: Annotated[
         str | None,
-        Field(
-            description=(
-                "Revision test plan. If you recorded a Try push, link it as "
-                "{{actions.<action_id>.url}}."
-            )
-        ),
+        Field(description="Revision test plan."),
     ] = None,
     summary: Annotated[
         str | None,
