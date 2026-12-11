@@ -8,8 +8,6 @@ import re
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timezone
-from functools import partial
-from multiprocessing.pool import Pool
 
 import pandas as pd
 from dateutil import parser
@@ -17,7 +15,7 @@ from libmozdata import versions
 from libmozdata.bugzilla import Bugzilla
 from sklearn.base import BaseEstimator, TransformerMixin
 
-from bugbug import bug_snapshot, bugzilla, repository, utils
+from bugbug import bugzilla, repository, utils
 
 utils.setup_libmozdata()
 
@@ -521,7 +519,8 @@ class OpSys(SingleBugFeature):
 
 class FiledVia(SingleBugFeature):
     def __call__(self, bug, **kwargs):
-        return bug["filed_via"]
+        # Old bugs in the DB might not have the field.
+        return bug.get("filed_via")
 
 
 class IsReporterADeveloper(SingleBugFeature):
@@ -727,31 +726,34 @@ class BugExtractor(BaseEstimator, TransformerMixin):
         self,
         feature_extractors,
         cleanup_functions,
-        rollback=False,
-        rollback_when=None,
         commit_data=False,
         merge_data=True,
     ):
         assert len(set(type(fe) for fe in feature_extractors)) == len(
             feature_extractors
         ), "Duplicate Feature Extractors"
+        # Features requiring fitting belong to the clf pipeline, which is only fitted
+        # on the training set (https://github.com/mozilla/ai-dev/issues/3818).
+        assert not any(hasattr(fe, "fit") for fe in feature_extractors), (
+            "Feature Extractors requiring fitting"
+        )
         self.feature_extractors = feature_extractors
 
         assert len(set(type(cf) for cf in cleanup_functions)) == len(
             cleanup_functions
         ), "Duplicate Cleanup Functions"
         self.cleanup_functions = cleanup_functions
-        self.rollback = rollback
-        self.rollback_when = rollback_when
         self.commit_data = commit_data
         self.merge_data = merge_data
 
     def fit(self, x, y=None):
-        for feature in self.feature_extractors:
-            if hasattr(feature, "fit"):
-                feature.fit(x())
-
         return self
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        # The extraction pipelines are stateless, they are never fitted.
+        tags.requires_fit = False
+        return tags
 
     def transform(self, bugs):
         bugs_iter = iter(bugs())
@@ -803,17 +805,6 @@ class BugExtractor(BaseEstimator, TransformerMixin):
                 "first_comment": "" if len(comments) == 0 else comments[0],
                 "comments": " ".join(comments),
             }
-
-        def apply_rollback(bugs_iter):
-            with Pool() as p:
-                yield from p.imap(
-                    partial(bug_snapshot.rollback, when=self.rollback_when),
-                    bugs_iter,
-                    chunksize=1024,
-                )
-
-        if self.rollback:
-            bugs_iter = apply_rollback(bugs_iter)
 
         return pd.DataFrame(apply_transform(bug) for bug in bugs_iter)
 

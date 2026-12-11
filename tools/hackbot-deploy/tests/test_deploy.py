@@ -15,6 +15,8 @@ from hackbot_deploy.deploy import (
 
 DEV, STAGE = ENVIRONMENTS["dev"], ENVIRONMENTS["stage"]
 REPO = "us-docker.pkg.dev/moz-fx-hackbot-prod/hackbot-prod"
+# The runner a test agent gets unless the test says otherwise.
+DEFAULT_WITH_BROKER = {"name": "default", "runtime": "cloud_run_job", "broker": {}}
 
 
 def image(name: str, n: int) -> str:
@@ -31,6 +33,8 @@ class FakeCloud:
         self.revisions_fail = False
         self.builds: list[dict[str, Any]] = []
         self.tags: dict[str, str] = {}
+        self.calls: list[str] = []
+        self.failing_jobs: set[str] = set()
 
     # --- setup helpers ---
     def apply(
@@ -40,9 +44,11 @@ class FakeCloud:
         applied: str,
         compatible: list[str] | None = None,
         images: dict[str, str] | None = None,
+        runners: list[dict[str, Any]] | None = None,
     ) -> None:
+        # Without runners, a default Cloud Run runner with a broker.
         entry: dict[str, Any] = {
-            "runtime": "cloud_run_job",
+            "runner": runners or [DEFAULT_WITH_BROKER],
             "applied": applied,
             "compatible": compatible or [applied],
         }
@@ -57,8 +63,9 @@ class FakeCloud:
         agent: str,
         containers: list[str],
         label: str | None = None,
+        runner: str = "default",
     ) -> None:
-        self.jobs[env.job_name(agent)] = {
+        self.jobs[env.job_name(agent, runner)] = {
             "labels": {deploy.JOB_LABEL_CONFIG_HASH: label} if label else {},
             "template": {
                 "template": {
@@ -123,9 +130,17 @@ class FakeCloud:
     def set_job_images(
         self, project: str, region: str, name: str, images: dict[str, str]
     ) -> None:
+        if name not in self.jobs:
+            raise DeployError(f"updating Cloud Run Job {name}: 404 not found")
         for container in self.jobs[name]["template"]["template"]["containers"]:
             container["image"] = images[container["name"]]
         self.updates.append((name, images))
+        self.calls.append(f"set {name}")
+
+    def run_job(self, project: str, region: str, name: str) -> None:
+        self.calls.append(f"run {name}")
+        if name in self.failing_jobs:
+            raise DeployError(f"{name}: execution {name}-x7k2p failed; see its logs")
 
     def get_service(self, project: str, region: str, name: str) -> dict[str, Any]:
         return json.loads(json.dumps(self.services[name]))
@@ -413,11 +428,25 @@ def test_environment_names_match_the_terraform() -> None:
 # --- Services ----------------------------------------------------------------
 
 
+def service_updates(cloud: FakeCloud) -> list[tuple[str, dict[str, str]]]:
+    """Updates to services only, leaving out the migration Jobs'."""
+    return [u for u in cloud.updates if u[0] in cloud.services]
+
+
 @pytest.fixture
 def services() -> FakeCloud:
     fake = FakeCloud()
     for env in (DEV, STAGE):
         fake.service(env, "hackbot-api")
+        fake.service(env, "hackbot-ui")
+        # The API's migration Job, with a container named like the service's.
+        fake.jobs[env.migration_job_name("hackbot-api")] = {
+            "template": {
+                "template": {
+                    "containers": [{"name": "hackbot-api", "image": "placeholder"}]
+                }
+            }
+        }
     return fake
 
 
@@ -435,7 +464,7 @@ def test_service_deploys_without_a_gate(services: FakeCloud) -> None:
 
     assert result.action == "deployed"
     assert result.config_hash is None
-    assert services.updates == [
+    assert service_updates(services) == [
         ("hackbot-api-dev", {"hackbot-api": api_image(services, 1)})
     ]
     record = services.record(DEV, "services/hackbot-api")
@@ -457,7 +486,11 @@ def test_deployables_are_named_by_their_path() -> None:
 
 def test_deployables_are_discovered(tmp_path) -> None:
     for name, table in (
-        ("a", "[deploy]\nruntime = 'cloud_run_job'\ncpu = '1'\nmemory = '1Gi'\n"),
+        (
+            "a",
+            "[[deploy.runner]]\nname = 'default'\nruntime = 'cloud_run_job'\n"
+            "cpu = '1'\nmemory = '1Gi'\n",
+        ),
         ("draft", ""),
     ):
         (tmp_path / "agents" / name).mkdir(parents=True)
@@ -538,7 +571,7 @@ def test_service_rollback_refuses_an_explicit_image(services: FakeCloud) -> None
 
     with pytest.raises(DeployError, match="takes no images"):
         deploy_service(services, "hackbot-api", DEV, first, rollback=True)
-    assert len(services.updates) == 2
+    assert len(service_updates(services)) == 2
 
 
 def test_promote_dispatches_services(services: FakeCloud) -> None:
@@ -859,9 +892,12 @@ def test_waiting_gives_up_after_the_timeout() -> None:
 def write_agent(root, agent: str, version: str, broker: bool = False) -> None:
     (root / "agents" / agent).mkdir(parents=True)
     (root / "agents" / agent / "VERSION").write_text(f"{version}\n")
-    table = '[deploy]\nruntime = "cloud_run_job"\ncpu = "1"\nmemory = "1Gi"\n'
+    table = (
+        '[[deploy.runner]]\nname = "default"\nruntime = "cloud_run_job"\n'
+        'cpu = "1"\nmemory = "1Gi"\n'
+    )
     if broker:
-        table += "[deploy.broker]\n"
+        table += "[deploy.runner.broker]\n"
     (root / "agents" / agent / "hackbot.toml").write_text(table)
 
 
@@ -929,6 +965,17 @@ def test_dev_releases_the_branch_always(cloud: FakeCloud, repo) -> None:
     assert [p.name for p in planned] == ["agents/bug-fix"]
 
 
+@pytest.mark.parametrize("branch", ["dev/agents/all", "dev/agents/all/try"])
+def test_dev_agents_all_releases_every_agent(cloud: FakeCloud, repo, branch) -> None:
+    planned = release.plan(cloud, DEV, repo, branch=branch, pusher="x")
+    assert [p.name for p in planned] == ["agents/bug-fix", "agents/test-repair"]
+
+
+def test_dev_services_all_is_refused(cloud: FakeCloud, repo) -> None:
+    with pytest.raises(DeployError, match="dev/services/all"):
+        release.plan(cloud, DEV, repo, branch="dev/services/all", pusher="x")
+
+
 def test_plan_lines_round_trip() -> None:
     item = release.Planned("agents/bug-fix", "1.0.0", None, "h2", True)
     assert item.line() == "agents/bug-fix 1.0.0 - h2 broker"
@@ -988,3 +1035,245 @@ def test_release_plan_reads_the_build_environment(
         )
     assert exit_.value.code == 0
     assert plan.read_text().split()[:3] == ["agents/bug-fix", "1.0.0", "abc123"]
+
+
+def test_an_api_deploy_migrates_with_the_new_image_first(services: FakeCloud) -> None:
+    ref = api_image(services, 1)
+    deploy_service(services, "hackbot-api", DEV, ref)
+    migrate = DEV.migration_job_name("hackbot-api")
+    assert migrate == "hackbot-api-migrate-dev"
+    assert services.updates == [
+        (migrate, {"hackbot-api": ref}),
+        (DEV.service_name("hackbot-api"), {"hackbot-api": ref}),
+    ]
+    assert services.calls == [f"set {migrate}", f"run {migrate}"]
+
+
+def test_a_failed_migration_leaves_the_service_and_record_alone(
+    services: FakeCloud,
+) -> None:
+    services.failing_jobs.add(DEV.migration_job_name("hackbot-api"))
+    with pytest.raises(
+        DeployError, match="hackbot-api-migrate-dev: execution .* failed"
+    ):
+        deploy_service(services, "hackbot-api", DEV, api_image(services, 1))
+    assert [name for name, _ in services.updates] == ["hackbot-api-migrate-dev"]
+    assert (
+        DEV.registry_bucket,
+        "deployments/services/hackbot-api.json",
+    ) not in services.objects
+
+
+def test_a_missing_migration_job_fails_the_deploy(services: FakeCloud) -> None:
+    del services.jobs[DEV.migration_job_name("hackbot-api")]
+    with pytest.raises(DeployError, match="hackbot-api-migrate-dev"):
+        deploy_service(services, "hackbot-api", DEV, api_image(services, 1))
+    assert services.updates == []
+
+
+def test_rollback_and_dry_run_never_migrate(services: FakeCloud) -> None:
+    deploy_service(
+        services, "hackbot-api", DEV, api_image(services, 1, "2026-10-09T10:00:00Z")
+    )
+    deploy_service(
+        services, "hackbot-api", DEV, api_image(services, 2, "2026-10-09T11:00:00Z")
+    )
+    services.calls.clear()
+
+    deploy_service(
+        services,
+        "hackbot-api",
+        DEV,
+        api_image(services, 3, "2026-10-09T12:00:00Z"),
+        dry_run=True,
+    )
+    assert services.calls == []
+
+    result = deploy_service(services, "hackbot-api", DEV, rollback=True)
+    assert result.action == "rolled back"
+    assert services.calls == []
+
+
+def test_services_without_migrations_just_deploy(services: FakeCloud) -> None:
+    ref = f"{REPO}/hackbot-ui@sha256:{1:064x}"
+    services.build(ref, "-")
+    deploy_service(services, "hackbot-ui", DEV, ref)
+    assert services.calls == []
+
+
+def test_promotions_lists_what_differs_for_all(
+    cloud: FakeCloud, tmp_path, monkeypatch
+) -> None:
+    write_agent(tmp_path, "bug-fix", "1.0.0", broker=True)
+    write_agent(tmp_path, "test-repair", "2.0.0")
+    (tmp_path / "services" / "hackbot-api").mkdir(parents=True)
+    (tmp_path / "services" / "hackbot-api" / "cloudbuild.yaml").write_text(
+        "steps: []\n"
+    )
+    cloud.apply(STAGE, "bug-fix", "h2")
+    cloud.job(STAGE, "bug-fix", ["agent", "broker"], label="h2")
+    ship(cloud, 1)  # bug-fix in dev, not stage; nothing else deployed anywhere
+    monkeypatch.setattr(cli, "GoogleCloud", lambda: cloud)
+    output = tmp_path / "promotions.json"
+    dirs = [
+        "--agents-dir",
+        str(tmp_path / "agents"),
+        "--services-dir",
+        str(tmp_path / "services"),
+    ]
+
+    with pytest.raises(SystemExit):
+        cli.app(
+            [
+                "promotions",
+                "all",
+                "--from",
+                "dev",
+                "--to",
+                "stage",
+                "--output",
+                str(output),
+                *dirs,
+            ]
+        )
+    planned = json.loads(output.read_text())
+    assert [p["name"] for p in planned] == ["agents/bug-fix"]
+    assert planned[0]["environment"] == "hackbot-prod-agents"
+
+    promote(cloud, "agents/bug-fix", DEV, STAGE, actor="test")
+    with pytest.raises(SystemExit):
+        cli.app(
+            [
+                "promotions",
+                "agents/bug-fix",
+                "--from",
+                "dev",
+                "--to",
+                "stage",
+                "--output",
+                str(output),
+            ]
+        )
+    assert json.loads(output.read_text()) == []
+
+
+def test_the_workflow_list_starts_with_all(tmp_path) -> None:
+    write_agent(tmp_path, "bug-fix", "1.0.0")
+    (tmp_path / "services" / "hackbot-ui").mkdir(parents=True)
+    (tmp_path / "services" / "hackbot-ui" / "cloudbuild.yaml").write_text("steps: []\n")
+    workflow = tmp_path / "workflow.yml"
+    workflow.write_text(WORKFLOW)
+    with pytest.raises(SystemExit):
+        cli.app(
+            [
+                "workflow-names",
+                str(workflow),
+                "--agents-dir",
+                str(tmp_path / "agents"),
+                "--services-dir",
+                str(tmp_path / "services"),
+            ]
+        )
+    assert (
+        "- all\n          - agents/bug-fix\n          - services/hackbot-ui\n"
+        in workflow.read_text()
+    )
+
+
+# --- Runners -----------------------------------------------------------------
+
+DEFAULT = {"name": "default", "runtime": "cloud_run_job", "cpu": "6", "memory": "24Gi"}
+
+
+def runner_cloud(*runners: dict[str, Any], jobs: dict[str, list[str]]) -> FakeCloud:
+    """Repro with ``runners`` applied at h1, and a Job for each name in ``jobs``."""
+    fake = FakeCloud()
+    fake.apply(DEV, "repro", "h1", runners=list(runners))
+    for runner, containers in jobs.items():
+        fake.job(DEV, "repro", containers, label="h1", runner=runner)
+    return fake
+
+
+def repro_images(cloud: FakeCloud, n: int, *containers: str) -> dict[str, str]:
+    return {c: cloud.build(image(f"repro-{c}", n), "h1") for c in containers}
+
+
+def test_a_runner_job_name_adds_the_runner() -> None:
+    assert DEV.job_name("repro", "default") == "hackbot-agent-repro-dev"
+    assert DEV.job_name("repro", "big") == "hackbot-agent-repro--big-dev"
+    assert ENVIRONMENTS["prod"].job_name("repro", "big") == "hackbot-agent-repro--big"
+
+
+def test_every_cloud_run_runner_gets_the_images_for_its_containers() -> None:
+    cloud = runner_cloud(
+        {**DEFAULT, "broker": {}},
+        {**DEFAULT, "name": "big", "cpu": "8", "memory": "32Gi"},
+        jobs={"default": ["agent", "broker"], "big": ["agent"]},
+    )
+    images = repro_images(cloud, 1, "agent", "broker")
+
+    deploy_agent(cloud, "repro", DEV, images, actor="test")
+
+    assert cloud.updates == [
+        ("hackbot-agent-repro-dev", images),
+        ("hackbot-agent-repro--big-dev", {"agent": images["agent"]}),
+    ]
+    assert deploy_agent(cloud, "repro", DEV, images).action == "unchanged"
+
+
+def test_every_runner_job_must_be_fully_applied() -> None:
+    cloud = runner_cloud(
+        DEFAULT,
+        {**DEFAULT, "name": "big"},
+        jobs={"default": ["agent"], "big": ["agent"]},
+    )
+    cloud.jobs[DEV.job_name("repro", "big")]["labels"] = {}
+    with pytest.raises(DeployError, match="hackbot-agent-repro--big-dev is labelled"):
+        deploy_agent(cloud, "repro", DEV, repro_images(cloud, 1, "agent"))
+    assert cloud.updates == []
+
+
+@pytest.mark.parametrize(
+    ("runners", "jobs", "images"),
+    [
+        # A broker on a Job whose runner has none.
+        ((DEFAULT,), {"default": ["agent", "broker"]}, ("agent",)),
+        # The same, while another runner's broker gives the agent a broker image.
+        (
+            ({**DEFAULT, "broker": {}}, {**DEFAULT, "name": "big"}),
+            {"default": ["agent", "broker"], "big": ["agent", "broker"]},
+            ("agent", "broker"),
+        ),
+        # A Job missing the broker its runner declares.
+        (
+            ({**DEFAULT, "broker": {}}, {**DEFAULT, "name": "big", "broker": {}}),
+            {"default": ["agent", "broker"], "big": ["agent"]},
+            ("agent", "broker"),
+        ),
+    ],
+)
+def test_a_job_must_run_exactly_the_containers_its_runner_declares(
+    runners: tuple, jobs: dict, images: tuple
+) -> None:
+    cloud = runner_cloud(*runners, jobs=jobs)
+    with pytest.raises(DeployError, match="runner declares"):
+        deploy_agent(cloud, "repro", DEV, repro_images(cloud, 1, *images))
+    assert cloud.updates == []
+
+
+def test_images_terraform_put_on_every_runner_job_are_recorded() -> None:
+    big = {**DEFAULT, "name": "big"}
+    cloud = runner_cloud(DEFAULT, big, jobs={"default": ["agent"], "big": ["agent"]})
+    pinned = repro_images(cloud, 2, "agent")
+    cloud.apply(DEV, "repro", "h1", images=pinned, runners=[DEFAULT, big])
+    for runner in ("default", "big"):
+        cloud.jobs[DEV.job_name("repro", runner)]["template"]["template"]["containers"][
+            0
+        ]["image"] = pinned["agent"]
+
+    result = deploy_agent(cloud, "repro", DEV, pinned, actor="test")
+
+    assert result.action == "unchanged"
+    record = cloud.record(DEV, "agents/repro")
+    assert (record["images"], record["deployed_by"]) == (pinned, "terraform")
+    assert record["runners"] == {"default": "cloud_run_job", "big": "cloud_run_job"}

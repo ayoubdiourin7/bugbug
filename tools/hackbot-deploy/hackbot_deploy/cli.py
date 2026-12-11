@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 import typer
 
-from hackbot_deploy import deploy, manifest, release
+from hackbot_deploy import build_tokens, deploy, manifest, release
 from hackbot_deploy.gcp import GoogleCloud
 
 EXIT_WAITING_FOR_INFRA = 3
@@ -160,8 +160,8 @@ def workflow_names(
     agents_dir: AgentsDir = Path("agents"),
     services_dir: ServicesDir = Path("services"),
 ) -> None:
-    """Fill a workflow's name choices with every deployable agent and service."""
-    names = deployables(agents_dir, services_dir)
+    """Fill a workflow's name choices: all, then every deployable agent and service."""
+    names = [release.ALL, *deployables(agents_dir, services_dir)]
     text = workflow.read_text()
     updated = set_workflow_names(text, names)
     if updated != text:
@@ -177,9 +177,10 @@ def info(agent: str, agents_dir: AgentsDir = Path("agents")) -> None:
         print(f"{agent} has no [deploy] table", file=sys.stderr)
         raise typer.Exit(1)
     entry = config.manifest_entry()
+    runners = ",".join(f"{r['name']}:{r['runtime']}" for r in entry["runner"])
     print(f"CONFIG_HASH={manifest.config_hash(agent, entry)}")
-    print(f"RUNTIME={entry['runtime']}")
-    print(f"HAS_BROKER={'true' if 'broker' in entry else 'false'}")
+    print(f"RUNNERS={runners}")
+    print(f"HAS_BROKER={'true' if config.has_broker else 'false'}")
 
 
 @app.command()
@@ -207,7 +208,7 @@ def resolve_images(
         agent,
         tag,
         manifest.config_hash(agent, entry),
-        "broker" in entry,
+        config.has_broker,
     )
     if images is None:
         print(
@@ -291,6 +292,60 @@ def release_plan(
     if not planned:
         print(f"nothing to release to {env}", file=sys.stderr)
     output.write_text("".join(f"{item.line()}\n" for item in planned))
+
+
+@app.command()
+def check_build(agents_dir: AgentsDir = Path("agents")) -> None:
+    """Check every agent's [build] table, as the Tokens step will read it.
+
+    Run by pre-commit, so a bad table fails review rather than a release, where
+    it would stop every agent in the build.
+    """
+    invalid = 0
+    for path in sorted(agents_dir.glob("*/hackbot.toml")):
+        try:
+            build_tokens.load(path)
+        except build_tokens.BuildTokensError as exc:
+            print(f"error: {exc}", file=sys.stderr)
+            invalid += 1
+    if invalid:
+        raise typer.Exit(1)
+
+
+@app.command("build-tokens")
+def build_tokens_(
+    plan: Annotated[Path, typer.Option(help="The release plan.")],
+    output: Annotated[
+        Path, typer.Option(help="Where to write one token file per agent.")
+    ],
+    connection: Annotated[
+        str, typer.Option(help="The build's GitHub connection.")
+    ] = "github-mozilla",
+    project: Annotated[str, typer.Option(envvar="PROJECT_ID")] = "",
+    location: Annotated[str, typer.Option(envvar="LOCATION")] = "",
+    root: Root = Path("."),
+) -> None:
+    """Get read tokens for the agents in a plan whose [build] table names a repository.
+
+    Cloud Build only (build_tokens.py). An agent that gets none fails to build,
+    and the release reports it; the rest carry on.
+    """
+    agents = [
+        item.name
+        for line in plan.read_text().splitlines()
+        if line.strip()
+        for item in [release.Planned.parse(line)]
+        if item.name.startswith(f"{deploy.AGENTS}/")
+    ]
+    configs = {a: build_tokens.load(root / a / "hackbot.toml") for a in agents}
+    needing = {a: c for a, c in configs.items() if c.github}
+    if not needing:
+        print("no agent needs a token", file=sys.stderr)
+        return
+    if not (project and location):
+        raise build_tokens.BuildTokensError("needs PROJECT_ID and LOCATION")
+    token = build_tokens.cloud_build_token(project, location, connection)
+    build_tokens.write_tokens(needing, output, token)
 
 
 @app.command("release")
@@ -389,17 +444,34 @@ def rollback(name: Name, env: EnvOption, dry_run: DryRun = False) -> None:
 
 
 @app.command()
-def promotion(
-    name: Name,
+def promotions(
+    names: Annotated[
+        list[str], typer.Argument(help="agents/<name>, services/<name>, or all.")
+    ],
     source: Annotated[Env, typer.Option("--from")],
     target: Annotated[Env, typer.Option("--to")],
     output: Annotated[Path, typer.Option(help="Where to write the JSON.")],
+    agents_dir: AgentsDir = Path("agents"),
+    services_dir: ServicesDir = Path("services"),
 ) -> None:
-    """Write what promoting would put on, or {} when there is nothing to promote."""
-    planned = deploy.promotion(
-        GoogleCloud(), name, deploy.ENVIRONMENTS[source], deploy.ENVIRONMENTS[target]
-    )
-    output.write_text(json.dumps(planned or {}, indent=2) + "\n")
+    """Write a JSON list of what promoting would put on: one entry per name that differs.
+
+    all means every deployable agent and service. An empty list: nothing to
+    promote.
+    """
+    if names == [release.ALL]:
+        names = deployables(agents_dir, services_dir)
+    cloud = GoogleCloud()
+    planned = [
+        p
+        for name in names
+        if (
+            p := deploy.promotion(
+                cloud, name, deploy.ENVIRONMENTS[source], deploy.ENVIRONMENTS[target]
+            )
+        )
+    ]
+    output.write_text(json.dumps(planned, indent=2) + "\n")
 
 
 @app.command()
@@ -441,7 +513,11 @@ def main(argv: list[str] | None = None) -> int:
     except deploy.WaitingForInfra as exc:
         print(f"waiting for infra: {exc}", file=sys.stderr)
         return EXIT_WAITING_FOR_INFRA
-    except (deploy.DeployError, manifest.ManifestError) as exc:
+    except (
+        deploy.DeployError,
+        manifest.ManifestError,
+        build_tokens.BuildTokensError,
+    ) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1
     return 0
