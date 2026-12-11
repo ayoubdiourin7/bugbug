@@ -1,7 +1,7 @@
 """Store the ratings and comments people give on runs.
 
 Revision ID: bc7e40e85c18
-Revises: 02fe6380cd33
+Revises: 6e5c602b58bc
 Create Date: 2026-12-08 00:00:00.000000
 
 """
@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 
 # revision identifiers, used by Alembic.
 revision: str = "bc7e40e85c18"
-down_revision: Union[str, Sequence[str], None] = "02fe6380cd33"
+down_revision: Union[str, Sequence[str], None] = "6e5c602b58bc"
 branch_labels: Union[str, Sequence[str], None] = None
 depends_on: Union[str, Sequence[str], None] = None
 

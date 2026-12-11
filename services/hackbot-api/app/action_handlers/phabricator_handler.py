@@ -19,6 +19,7 @@ import json
 import logging
 import os
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 from typing import Any
 
@@ -26,6 +27,7 @@ from async_lru import alru_cache
 from phabricator_client import PhabricatorClient
 
 from app.action_handlers.base import ActionResult, ApplyContext
+from app.agents import AGENT_REGISTRY
 from app.config import settings
 
 log = logging.getLogger(__name__)
@@ -213,21 +215,93 @@ async def _set_local_commits(
     )
 
 
+def _comment(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"type": "comment", "value": params["text"]}]
+
+
+def _inline_done(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "type": "inline.done",
+            "value": {"commentPHID": params["comment_phid"], "done": True},
+        }
+    ]
+
+
+# The `differential.revision.edit` transactions of each action type that only
+# edits a revision. These and `phabricator.update_patch` actions on the same
+# revision are applied as one edit, so reviewers get one email.
+_REVISION_EDITS = {
+    "phabricator.add_comment": _comment,
+    "phabricator.mark_inline_comment_done": _inline_done,
+}
+_GROUPED_TYPES = {*_REVISION_EDITS, "phabricator.update_patch"}
+
+
+async def _edit_revision(
+    revision_id: int, transactions: list[dict[str, Any]]
+) -> ActionResult:
+    try:
+        await _conduit_request(
+            "differential.revision.edit",
+            objectIdentifier=revision_id,
+            transactions=transactions,
+        )
+    except Exception as exc:
+        log.exception("Failed to edit revision D%s", revision_id)
+        return ActionResult.failed(str(exc))
+    return ActionResult.ok()
+
+
 class AddCommentHandler:
     async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
-        revision_id = params["revision_id"]
-        try:
-            await _conduit_request(
-                "differential.revision.edit",
-                objectIdentifier=revision_id,
-                transactions=[{"type": "comment", "value": params["text"]}],
+        return await _edit_revision(params["revision_id"], _comment(params))
+
+
+class MarkInlineCommentDoneHandler:
+    async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
+        return await _edit_revision(params["revision_id"], _inline_done(params))
+
+
+class EditRevisionHandler:
+    """Applies a group of actions on one revision as a single edit.
+
+    Internal: agents record the grouped actions, never this one.
+    """
+
+    async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
+        if params["update"]:
+            return await UpdatePatchHandler().apply(
+                params["update"], ctx, extra_transactions=params["transactions"]
             )
-        except Exception as exc:
-            log.exception("Failed to comment on revision D%s", revision_id)
-            return ActionResult.failed(str(exc))
-        return ActionResult.ok(
-            {"revision_id": revision_id, "revision_url": _revision_url(revision_id)}
-        )
+        return await _edit_revision(params["revision_id"], params["transactions"])
+
+
+def plan_revision_edits(actions: list[tuple[str, dict[str, Any]]]) -> list[list[int]]:
+    """Group the actions that edit the same revision."""
+    by_revision: dict[int, list[int]] = {}
+    for idx, (action_type, params) in enumerate(actions):
+        if action_type in _GROUPED_TYPES:
+            by_revision.setdefault(params["revision_id"], []).append(idx)
+    return [indices for indices in by_revision.values() if len(indices) > 1]
+
+
+def merge_revision_edits(entries: list[tuple[str, dict[str, Any]]]) -> dict[str, Any]:
+    """Combine the grouped actions into one edit, in order.
+
+    A run has one diff, so if there are several patch updates the last one wins.
+    """
+    merged: dict[str, Any] = {
+        "revision_id": entries[0][1]["revision_id"],
+        "update": None,
+        "transactions": [],
+    }
+    for action_type, params in entries:
+        if action_type == "phabricator.update_patch":
+            merged["update"] = params
+        else:
+            merged["transactions"] += _REVISION_EDITS[action_type](params)
+    return merged
 
 
 class SubmitPatchHandler:
@@ -268,14 +342,17 @@ class SubmitPatchHandler:
 
             # Reviewers are never assigned by hackbot: a draft gets them at
             # promotion time, and the agent doesn't choose them. A new revision
-            # has no status yet, so plan-changes rides this same edit.
+            # has no status yet, so plan-changes rides this same edit, unless
+            # the agent opted in to filing its revisions ready for review.
             title = _revision_title(params["title"])
             transactions: list[dict[str, Any]] = [
                 {"type": "update", "value": diff_result["phid"]},
                 {"type": "title", "value": title},
                 {"type": "bugzilla.bug-id", "value": str(bug_id)},
-                {"type": "plan-changes", "value": True},
             ]
+            spec = AGENT_REGISTRY.get(ctx.agent)
+            if spec is None or not spec.submit_patches_for_review:
+                transactions.append({"type": "plan-changes", "value": True})
             if summary:
                 transactions.append({"type": "summary", "value": summary})
             if test_plan:
@@ -323,10 +400,16 @@ class UpdatePatchHandler:
     the ``local:commits`` message, which has to match the revision. The
     previous diff's commit author is preserved so updating a patch does not
     silently replace the author's identity with Hackbot's synthetic commit
-    identity.
+    identity. ``extra_transactions`` from other grouped actions on the revision
+    ride the same edit.
     """
 
-    async def apply(self, params: dict[str, Any], ctx: ApplyContext) -> ActionResult:
+    async def apply(
+        self,
+        params: dict[str, Any],
+        ctx: ApplyContext,
+        extra_transactions: Sequence[dict[str, Any]] = (),
+    ) -> ActionResult:
         revision_id = params["revision_id"]
 
         try:
@@ -369,6 +452,7 @@ class UpdatePatchHandler:
             if params.get("test_plan"):
                 test_plan = params["test_plan"]
                 transactions.append({"type": "testPlan", "value": test_plan})
+            transactions += extra_transactions
 
             await _conduit_request(
                 "differential.revision.edit",

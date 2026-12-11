@@ -42,6 +42,20 @@ class IdentityProvider(str, Enum):
     slack = "slack"
 
 
+class Identity(BaseModel):
+    """A person on an identity provider, as sent in the `Hackbot-Requester` header.
+
+    `id` is their stable ID there. The others are what the provider reports
+    about them, when the caller has it.
+    """
+
+    provider: IdentityProvider
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    nick: str | None = None
+    name: str | None = None
+    email: str | None = None
+
+
 class FeedbackRating(str, Enum):
     helpful = "helpful"
     not_helpful = "not_helpful"
