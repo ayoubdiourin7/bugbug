@@ -153,7 +153,9 @@ class RunFeedbackRating(Base):
     run_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("runs.run_id"), nullable=False
     )
-    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("run_actions.id"), nullable=True
+    )
     source: Mapped[Source] = mapped_column(Enum(Source, name="source"), nullable=False)
     account_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=False
@@ -180,7 +182,9 @@ class RunFeedbackComment(Base):
     run_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("runs.run_id"), nullable=False
     )
-    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    action_id: Mapped[int | None] = mapped_column(
+        Integer, ForeignKey("run_actions.id"), nullable=True
+    )
     source: Mapped[Source] = mapped_column(Enum(Source, name="source"), nullable=False)
     account_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=False

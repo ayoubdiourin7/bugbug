@@ -47,6 +47,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["run_id"], ["runs.run_id"]),
+        sa.ForeignKeyConstraint(["action_id"], ["run_actions.id"]),
         sa.ForeignKeyConstraint(["account_id"], ["accounts.id"]),
         sa.UniqueConstraint(
             "run_id",
@@ -73,6 +74,7 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["run_id"], ["runs.run_id"]),
+        sa.ForeignKeyConstraint(["action_id"], ["run_actions.id"]),
         sa.ForeignKeyConstraint(["account_id"], ["accounts.id"]),
     )
 
