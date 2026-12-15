@@ -25,7 +25,7 @@ from agent_tools.bugzilla import BugzillaContext
 from agent_tools.claude_sdk import build_sdk_server
 from agent_tools.phabricator import PhabricatorContext
 from bugzilla_client import BugzillaClient, BugzillaSettings
-from hackbot_runtime.broker import run_broker
+from hackbot_runtime.broker import BrokerContext, run_broker
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from phabricator_client import PhabricatorClient, PhabricatorSettings
 from phabricator_proxy import create_app as conduit_proxy
@@ -99,7 +99,7 @@ def build_app(inputs: BrokerInputs) -> Starlette:
     )
 
 
-def main() -> Starlette:
+def main(ctx: BrokerContext) -> Starlette:
     inputs = BrokerInputs()
     return build_app(inputs)
 

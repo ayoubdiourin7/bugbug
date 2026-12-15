@@ -12,6 +12,6 @@ def test_run_broker_serves_app_on_env_port(monkeypatch):
 
     monkeypatch.setattr(broker.uvicorn, "run", fake_uvicorn_run)
 
-    run_broker(lambda: app)
+    run_broker(lambda ctx: app)
 
     assert served == {"app": app, "host": "0.0.0.0", "port": 9999}
