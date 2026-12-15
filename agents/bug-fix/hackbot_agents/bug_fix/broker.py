@@ -100,7 +100,8 @@ def build_app(inputs: BrokerInputs) -> Starlette:
 
 
 def main() -> Starlette:
-    return build_app(BrokerInputs())
+    inputs = BrokerInputs()
+    return build_app(inputs)
 
 
 if __name__ == "__main__":
