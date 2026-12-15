@@ -34,11 +34,15 @@ memory = "512Mi"                  # default
 SOME_OTHER_KEY = "some-other-secret"
 
 [[deploy.runner]]
-name = "big"
-runtime = "cloud_run_job"
-cpu = "8"
-memory = "32Gi"
+name = "android"
+runtime = "cloud_batch"
+machine_type = "n2-standard-8"
+nested_virtualization = true      # optional: KVM, /dev/kvm in the agent container
+# host_image = "some-image"       # optional: a custom VM image, by its infra name
 timeout_seconds = 10800
+
+[deploy.runner.broker]            # a background runnable: nothing to size
+secret_env = { OTHER_KEY = "other-secret" }
 ```
 
 A **runner** is a place a run can execute. A request picks one with
@@ -48,9 +52,16 @@ one on its own. The secrets of the agent container are agent-wide; everything
 else is per runner. A `[deploy.runner.*]` sub-table belongs to the
 `[[deploy.runner]]` above it, so keep each runner's sub-tables right after it.
 
-The only runtime so far is `cloud_run_job`: a Cloud Run Job,
-`hackbot-agent-<agent>` for `default` and `hackbot-agent-<agent>--<runner>` for
-any other. Each container is sized on its own.
+The runtimes:
+
+- `cloud_run_job`: a Cloud Run Job, `hackbot-agent-<agent>` for `default` and
+  `hackbot-agent-<agent>--<runner>` for any other. Each container is sized on
+  its own.
+- `cloud_batch`: a Cloud Batch job per run, on a `machine_type` VM, for what
+  Cloud Run can't give: bigger machines and KVM. The containers share the VM,
+  so neither the runner nor its broker takes `cpu` or `memory`. There is no
+  lasting resource to deploy onto: the API starts each job from the images in
+  the deployment record.
 
 A runner's resources are named after `<agent>--<runner>` (just `<agent>` for
 `default`). Agent and runner names are lowercase words joined by single
@@ -112,11 +123,11 @@ uv run --package hackbot-deploy python -m hackbot_deploy manifest \
 shapes a rollback can still reach) is carried forward from it. The summary on
 stderr classifies every agent:
 
-| change                            | meaning                                                                                                                                                                                | rollback                         |
-| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
-| `expand`                          | added runner, sizing, timeout, added secret, added workspace                                                                                                                           | still possible onto older images |
-| `contract`                        | runner removed or renamed, a runner's runtime changed, broker added or removed (including the agent's first broker, on an added runner), secret or workspace removed, secret repointed | cut off                          |
-| `added` / `removed` / `unchanged` | as named                                                                                                                                                                               |                                  |
+| change                            | meaning                                                                                                                                                                                                                | rollback                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------- |
+| `expand`                          | added runner, sizing, timeout, added secret, added workspace, KVM turned on                                                                                                                                            | still possible onto older images |
+| `contract`                        | runner removed or renamed, a runner's runtime or `host_image` changed, broker added or removed (including the agent's first broker, on an added runner), KVM turned off, secret or workspace removed, secret repointed | cut off                          |
+| `added` / `removed` / `unchanged` | as named                                                                                                                                                                                                               |                                  |
 
 A removal is a contract because an image built for the old shape may read
 what's gone; that includes a whole runner, and a renamed runner is a removal.
@@ -125,7 +136,8 @@ have no broker image, so a rollback onto one couldn't fill the broker's
 container.
 So is pointing an existing variable at a different secret: the
 old image was never run against it. A broker either way changes the container
-set.
+set, and a different VM image or losing KVM may take away what the old image
+needs.
 
 An entry mirrors the `[deploy]` table: `secret_env`, then the `runner` list,
 sorted by name so reordering the TOML doesn't churn the file. That is
@@ -214,7 +226,10 @@ What an agent deploy checks, in order:
    `applied.json` (catching an incomplete apply).
 
 An agent's images go on the Job of every `cloud_run_job` runner, each Job
-taking the images of the containers it has.
+taking the images of the containers it has. A `cloud_batch` runner has nothing
+to update; the record is what deploys it, since the API starts each Batch job
+from the record's images. Deploying an agent with no `cloud_run_job` runner
+isn't supported yet.
 
 Terraform's `applied.json` carries each agent's `runner` list, copied from
 `agents.json`, next to `applied`, `compatible` and `images`: the deploy reads
@@ -306,3 +321,16 @@ fails at the end, naming them; a rerun only redoes those. The services' builds
 also make the Sentry release `<service>@<version>` (dev builds add
 `+<commit>`), with the commits since what the environment ran before, and mark
 its deploy there.
+
+After `release`, and before the services' Sentry step, `spacelift-apply`
+applies the environment's Terraform (webservices-infra, `hackbot/tf/<env>`),
+which reads the deployment records just written, through its Spacelift stack,
+and waits for the run: the build fails if the apply fails, or if its plan has
+changes the stack won't apply without a confirm.
+The build's service account (the environment's `<env>-release` account) logs
+in to Spacelift with a Google ID token, through an OIDC API key that accepts
+only that account (mozilla/global-platform-admin), so there's no secret. The trigger
+passes the stack and key ID (`_SPACELIFT_STACK_ID`, `_SPACELIFT_API_KEY_ID`,
+from webservices-infra); until it does, they're empty and the step does
+nothing. Nothing released
+means nothing to apply.
