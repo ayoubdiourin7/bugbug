@@ -1,5 +1,4 @@
 import uuid
-from types import SimpleNamespace
 
 import pytest
 from app.database.models import RunFeedbackRating
@@ -15,9 +14,6 @@ class _FakeDB:
         self.statements = []
         self.added = []
         self.commits = 0
-
-    async def get(self, model, key):
-        return SimpleNamespace(run_id=RUN_ID)
 
     async def execute(self, stmt):
         self.statements.append(stmt)

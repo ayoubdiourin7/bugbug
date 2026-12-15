@@ -5,6 +5,7 @@ from sqlalchemy import (
     DateTime,
     Enum,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
     String,
@@ -71,7 +72,10 @@ class RunAction(Base):
     """
 
     __tablename__ = "run_actions"
-    __table_args__ = (UniqueConstraint("run_id", "idx", name="uq_run_actions_run_idx"),)
+    __table_args__ = (
+        UniqueConstraint("run_id", "idx", name="uq_run_actions_run_idx"),
+        UniqueConstraint("run_id", "id", name="uq_run_actions_run_id_id"),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[UUID] = mapped_column(
@@ -147,15 +151,16 @@ class RunFeedbackRating(Base):
             name="uq_run_feedback_ratings_run_id_action_id_source_account_id",
             postgresql_nulls_not_distinct=True,
         ),
+        ForeignKeyConstraint(
+            ["run_id", "action_id"], ["run_actions.run_id", "run_actions.id"]
+        ),
     )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("runs.run_id"), nullable=False
     )
-    action_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("run_actions.id"), nullable=True
-    )
+    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[Source] = mapped_column(Enum(Source, name="source"), nullable=False)
     account_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=False
@@ -177,14 +182,17 @@ class RunFeedbackComment(Base):
     """A person's free-text feedback on a run, or on one of its actions."""
 
     __tablename__ = "run_feedback_comments"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["run_id", "action_id"], ["run_actions.run_id", "run_actions.id"]
+        ),
+    )
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     run_id: Mapped[UUID] = mapped_column(
         PG_UUID(as_uuid=True), ForeignKey("runs.run_id"), nullable=False
     )
-    action_id: Mapped[int | None] = mapped_column(
-        Integer, ForeignKey("run_actions.id"), nullable=True
-    )
+    action_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     source: Mapped[Source] = mapped_column(Enum(Source, name="source"), nullable=False)
     account_id: Mapped[int] = mapped_column(
         Integer, ForeignKey("accounts.id"), nullable=False

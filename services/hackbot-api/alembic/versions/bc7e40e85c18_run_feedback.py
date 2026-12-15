@@ -25,6 +25,9 @@ feedback_rating = sa.Enum("helpful", "not_helpful", name="feedback_rating")
 
 def upgrade() -> None:
     """Upgrade schema."""
+    op.create_unique_constraint(
+        "uq_run_actions_run_id_id", "run_actions", ["run_id", "id"]
+    )
     op.create_table(
         "run_feedback_ratings",
         sa.Column("id", sa.Integer(), autoincrement=True, nullable=False),
@@ -47,7 +50,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["run_id"], ["runs.run_id"]),
-        sa.ForeignKeyConstraint(["action_id"], ["run_actions.id"]),
+        sa.ForeignKeyConstraint(
+            ["run_id", "action_id"], ["run_actions.run_id", "run_actions.id"]
+        ),
         sa.ForeignKeyConstraint(["account_id"], ["accounts.id"]),
         sa.UniqueConstraint(
             "run_id",
@@ -74,7 +79,9 @@ def upgrade() -> None:
         ),
         sa.PrimaryKeyConstraint("id"),
         sa.ForeignKeyConstraint(["run_id"], ["runs.run_id"]),
-        sa.ForeignKeyConstraint(["action_id"], ["run_actions.id"]),
+        sa.ForeignKeyConstraint(
+            ["run_id", "action_id"], ["run_actions.run_id", "run_actions.id"]
+        ),
         sa.ForeignKeyConstraint(["account_id"], ["accounts.id"]),
     )
 
@@ -84,3 +91,4 @@ def downgrade() -> None:
     op.drop_table("run_feedback_comments")
     op.drop_table("run_feedback_ratings")
     feedback_rating.drop(op.get_bind())
+    op.drop_constraint("uq_run_actions_run_id_id", "run_actions", type_="unique")
