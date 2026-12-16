@@ -81,6 +81,7 @@ def test_run_fails_when_publishing_changes_raises(tmp_path, monkeypatch):
     )
     assert summary["status"] == "error"
     assert "git status failed" in summary["error"]
+    assert summary["findings"] == {"num_turns": 1, "total_cost_usd": None}
 
 
 def test_removed_action_is_absent_from_summary(tmp_path):
