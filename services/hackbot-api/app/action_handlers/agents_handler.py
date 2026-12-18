@@ -42,5 +42,5 @@ class StartRunHandler:
                 )
             dedupe_key = f"parent-{ctx.run_id}:retry-{run.run_id}"
         return ActionResult.failed(
-            f"{run.agent} failed to start {_MAX_START_ATTEMPTS} times"
+            f"{run.agent} failed to start (attempted {_MAX_START_ATTEMPTS} times)"
         )

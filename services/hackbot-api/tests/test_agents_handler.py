@@ -119,4 +119,4 @@ async def test_a_child_that_failed_to_start_three_times_fails_the_action():
     result = await agents_handler.StartRunHandler().apply({"agent": "next-agent"}, ctx)
 
     assert result.status == "failed"
-    assert "failed to start 3 times" in result.error
+    assert "failed to start (attempted 3 times)" in result.error
