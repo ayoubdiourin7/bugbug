@@ -25,7 +25,7 @@ async def submit_rating(
     A new rating from the same person replaces their old one.
     """
     account_id = await find_or_create_account(db, rating.identity)
-    await db.execute(
+    stmt = (
         pg_insert(RunFeedbackRating)
         .values(
             run_id=rating.run_id,
@@ -39,6 +39,7 @@ async def submit_rating(
             set_={"rating": rating.rating, "updated_at": func.now()},
         )
     )
+    await db.execute(stmt)
     await db.commit()
 
 
