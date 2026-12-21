@@ -111,6 +111,20 @@ def test_a_bad_team_dir_is_refused(changes):
         Team.model_validate(team(**changes))
 
 
+def test_a_team_runs_and_applies_only_when_it_says_so():
+    parsed = Team.model_validate(TEAM_DATA)
+    assert (parsed.auto_run, parsed.auto_apply) == (False, False)
+    parsed = Team.model_validate(team(auto_run=True, auto_apply=True))
+    assert (parsed.auto_run, parsed.auto_apply) == (True, True)
+    for key in ("auto_run", "auto_apply"):
+        with pytest.raises(ValidationError):
+            Team.model_validate(team(**{key: "yes"}))
+
+
+def test_media_runs_automatically_and_never_applies_unattended():
+    assert (TEAM.auto_run, TEAM.auto_apply) == (True, False)
+
+
 EXPERT_DATA = {
     "email": " Expert@Example.org ",
     "areas": ["Linux hardware video decoding", "VA-API"],
@@ -367,6 +381,54 @@ def test_the_fix_tags_fail_closed(whiteboard):
 def test_the_no_team_products_fail_closed(products):
     with pytest.raises(ValidationError):
         Terms.model_validate({**TERMS_DATA, "no_team": {"products": products}})
+
+
+def test_no_field_is_left_to_the_owners_by_default():
+    left = Terms.model_validate(TERMS_DATA).left_to_owner
+    assert (left.severity, left.priority) == (frozenset(), frozenset())
+    assert left.fields("Core", "Widget: Cocoa") == ()
+
+
+def test_the_components_left_to_their_owners_match_loosely_per_field():
+    data = {
+        **TERMS_DATA,
+        "left_to_owner": {"severity": ["Core ::Widget: Cocoa "], "priority": []},
+    }
+    left = Terms.model_validate(data).left_to_owner
+    assert left.fields(" core", "widget: cocoa") == ("severity",)
+    assert left.fields("Core", "Widget") == ()
+    assert left.fields(None, "Widget: Cocoa") == ()
+
+
+@pytest.mark.parametrize("field", ["severity", "priority"])
+@pytest.mark.parametrize(
+    "components", [["Widget: Cocoa"], ["Core ::"], [":: Widget"], ["Core", 1]]
+)
+def test_the_components_left_to_their_owners_fail_closed(field, components):
+    data = {**TERMS_DATA, "left_to_owner": {field: components}}
+    with pytest.raises(ValidationError):
+        Terms.model_validate(data)
+
+
+def test_an_unknown_field_left_to_the_owners_is_refused():
+    data = {**TERMS_DATA, "left_to_owner": {"assignee": ["Core :: Widget"]}}
+    with pytest.raises(ValidationError):
+        Terms.model_validate(data)
+
+
+@pytest.mark.parametrize(
+    "product, component",
+    [
+        ("Core", "Widget"),
+        ("Core", "Widget: Cocoa"),
+        ("Firefox", "Installer"),
+        ("Toolkit", "Application Update"),
+    ],
+)
+def test_the_shipped_terms_leave_severity_and_priority_to_these_owners(
+    product, component
+):
+    assert TERMS.left_to_owner.fields(product, component) == ("severity", "priority")
 
 
 def test_the_capture_marker_is_lower_cased():

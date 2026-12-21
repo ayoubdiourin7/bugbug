@@ -5,8 +5,8 @@ description = "Cloud Run Job image that runs the build-repair agent for hackbot-
 requires-python = ">=3.14"
 dependencies = [
     "hackbot-runtime[claude-sdk,phabricator]",
-    "agent-tools[bugzilla,firefox]",
-    "bugsy",
+    "moz-agent-tools[bugzilla,firefox]",
+    "bugzilla-client",
     "claude-agent-sdk>=0.2.165",
     "mcp>=1.0.0",
     "starlette>=0.36.0",
@@ -20,10 +20,12 @@ eval = [
     "wandb",
     "tenacity",
 ]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0", "pytest-cov>=7.1.0"]
 
 [tool.uv.sources]
 hackbot-runtime = { workspace = true }
-agent-tools = { workspace = true }
+moz-agent-tools = { workspace = true }
+bugzilla-client = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

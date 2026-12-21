@@ -5,10 +5,10 @@ description = "Cloud Run Job image that runs the bug-fix agent for hackbot-api"
 requires-python = ">=3.14"
 dependencies = [
     "hackbot-runtime[claude-sdk,phabricator]",
-    "agent-tools[bugzilla,firefox]",
-    "phabricator-client",
+    "moz-agent-tools[bugzilla,firefox]",
+    "moz-phabricator-client",
     "phabricator-proxy",
-    "bugsy",
+    "bugzilla-client",
     "claude-agent-sdk>=0.1.30",
     "mcp>=1.0.0",
     "starlette>=0.36.0",
@@ -16,15 +16,16 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0"]
+dev = ["pytest>=8.0.0", "pytest-asyncio>=0.23.0", "pytest-cov>=7.1.0"]
 # For the Atspi binding, to inspect accessibility trees. PyGObject builds from
 # source, against headers only the image's builder has.
 a11y = ["pygobject>=3.52"]
 
 [tool.uv.sources]
 hackbot-runtime = { workspace = true }
-agent-tools = { workspace = true }
-phabricator-client = { workspace = true }
+moz-agent-tools = { workspace = true }
+bugzilla-client = { workspace = true }
+moz-phabricator-client = { workspace = true }
 phabricator-proxy = { workspace = true }
 
 [build-system]

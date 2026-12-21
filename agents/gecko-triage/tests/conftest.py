@@ -36,6 +36,7 @@ from hackbot_agents.gecko_triage.config import (  # noqa: E402
 from hackbot_agents.gecko_triage.hooks import install_hooks  # noqa: E402
 from hackbot_agents.gecko_triage.investigations import Investigations  # noqa: E402
 from hackbot_agents.gecko_triage.state import TriageState  # noqa: E402
+from hackbot_agents.gecko_triage.teamconfig import LeftToOwner  # noqa: E402
 from hackbot_runtime.actions import ActionsRecorder  # noqa: E402
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -147,6 +148,23 @@ def new_state(bug_new, comments_new) -> TriageState:
     return TriageState(bug=bug_new, comments=comments_new, now=NOW)
 
 
+# What the `left_to_owner` fixture lists. The fixture bug's own component leaves only
+# severity to its owners, and a move target leaves both fields.
+LEFT_TO_OWNER = {
+    "severity": ["Core :: Audio/Video: Playback", "core :: widget: cocoa"],
+    "priority": ["Core :: Widget: Cocoa"],
+}
+
+
+@pytest.fixture
+def left_to_owner(monkeypatch):
+    """`left_to_owner` as `LEFT_TO_OWNER`, for the hooks and the prompts."""
+    left = LeftToOwner.model_validate(LEFT_TO_OWNER)
+    terms = config.TERMS.model_copy(update={"left_to_owner": left})
+    monkeypatch.setattr(hooks, "TERMS", terms)
+    monkeypatch.setattr(agent, "TERMS", terms)
+
+
 @pytest.fixture
 def returning_state(bug_new, comments_returning) -> TriageState:
     """The bot's tagged comment with an old footer, then the reporter's answer."""
@@ -167,6 +185,25 @@ NO_TEAM = {
     "ISSUE_TYPES": frozenset(),
     "TEAM_META_BUGS": frozenset(),
 }
+
+
+@pytest.fixture
+def posting_team(monkeypatch):
+    """Media with `auto_apply`, in every agent module.
+
+    The tests of the other vouch rules can then see a vouch. `test_teamconfig.py`
+    checks the real media values.
+    """
+    original = config.TEAM
+    if original is None:
+        return
+    posting = original.model_copy(update={"auto_apply": True})
+    for module_name, module in list(sys.modules.items()):
+        if module_name.startswith("hackbot_agents.gecko_triage"):
+            for attr, value in list(vars(module).items()):
+                if value is original:
+                    monkeypatch.setattr(module, attr, posting)
+    assert sys.modules["hackbot_agents.gecko_triage.agent"].TEAM is posting
 
 
 @pytest.fixture

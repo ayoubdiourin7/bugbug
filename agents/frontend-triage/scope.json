@@ -9,7 +9,7 @@
     {
       "product": "Firefox",
       "component": "Sidebar",
-      "channel": "#p10y-bots"
+      "channel": "#core-x-frontend-bots"
     },
     {
       "product": "Firefox",
@@ -102,6 +102,11 @@
       "channel": "#android-activation-and-trust-triage"
     },
     {
+      "product": "Firefox for Android",
+      "component": "WebExtensions",
+      "channel": "#android-activation-and-trust-triage"
+    },
+    {
       "product": "Firefox Build System",
       "component": "Android Studio and Gradle Integration",
       "channel": "#android-pie"
@@ -120,16 +125,6 @@
       "product": "Core",
       "component": "Machine Learning: General",
       "channel": "#smart-window-bug-triage"
-    },
-    {
-      "product": "Toolkit",
-      "component": "Application Update",
-      "channel": "#installer-updater-bug-triage"
-    },
-    {
-      "product": "Firefox",
-      "component": "Installer",
-      "channel": "#installer-updater-bug-triage"
     },
     {
       "product": "Firefox",
@@ -285,6 +280,11 @@
       "product": "Firefox",
       "component": "Screenshots",
       "channel": "#screenshots-triage"
+    },
+    {
+      "product": "Firefox",
+      "component": "Enterprise Policies",
+      "channel": "#enterprise-policies-triage"
     },
     {
       "product": "Firefox",

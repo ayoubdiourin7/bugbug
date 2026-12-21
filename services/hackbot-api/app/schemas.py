@@ -3,7 +3,13 @@ from enum import Enum
 from typing import Annotated, Any, Literal, Union
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 
 class RunStatus(str, Enum):
@@ -14,10 +20,51 @@ class RunStatus(str, Enum):
     timed_out = "timed_out"
 
 
+class Source(str, Enum):
+    """Where a run was triggered from."""
+
+    ui = "ui"
+    bugzilla = "bugzilla"
+    phabricator = "phabricator"
+    github = "github"
+    slack = "slack"
+    bugbot = "bugbot"
+
+
+class IdentityProvider(str, Enum):
+    """The service an account's identity belongs to."""
+
+    google = "google"
+    bugzilla = "bugzilla"
+    phabricator = "phabricator"
+    github = "github"
+    slack = "slack"
+
+
+class Identity(BaseModel):
+    """A person on an identity provider, as sent in the `Hackbot-Requester` header.
+
+    `id` is their stable ID there. The others are what the provider reports
+    about them, when the caller has it.
+    """
+
+    provider: IdentityProvider
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    nick: str | None = None
+    name: str | None = None
+    email: str | None = None
+
+
 class AgentInputs(BaseModel):
     """Run-level inputs shared by every agent."""
 
     require_review: bool = False
+    # Where the run executes: one of the runners in the agent's [deploy] table
+    # (hackbot.toml). Every agent has "default"; the others, like "android",
+    # offer what it can't. Same rule as runner names there.
+    runner: str = Field(
+        default="default", pattern=r"^[a-z](-?[a-z0-9])*$", max_length=20
+    )
 
 
 class ArtifactRef(BaseModel):
@@ -74,6 +121,7 @@ class RunDoc(BaseModel):
     inputs: dict[str, Any]
     requested_by: str | None = None
     requested_via: str | None = None
+    source: Source | None = None
     dedupe_key: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -82,6 +130,21 @@ class RunDoc(BaseModel):
     summary: RunSummary | None = None
     artifacts: list[ArtifactRef] = []
     error: str | None = None
+
+
+class BugRun(BaseModel):
+    run_id: UUID
+    agent: str
+    status: RunStatus
+    source: Source | None = None
+    origin_note: str
+    bug_id: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class BugRuns(BaseModel):
+    runs: list[BugRun]
 
 
 # --- Per-agent input schemas ---
@@ -143,6 +206,13 @@ class AutowebcompatReproInputs(AutowebcompatInputs):
 
 class AutowebcompatDiagnosisInputs(AutowebcompatInputs):
     """Inputs for the autowebcompat-diagnosis agent."""
+
+
+class AutowebcompatEtpInputs(AutowebcompatInputs):
+    """Inputs for the autowebcompat-etp agent."""
+
+    # `retest` reruns an old bug with Firefox's ETP exceptions turned off.
+    mode: Literal["investigate", "retest"] = "investigate"
 
 
 class AutowebcompatInterventionInputs(AutowebcompatInputs):
@@ -212,10 +282,25 @@ class GeckoTriageInputs(AgentInputs):
     effort: str | None = None
 
 
+class PerfFixScoutInputs(AgentInputs):
+    bug_id: int
+    model: str | None = None
+    max_turns: int | None = None
+    effort: str | None = None
+
+
+class PerfTriageInputs(AgentInputs):
+    bug_id: int
+    model: str | None = None
+    max_turns: int | None = None
+    effort: str | None = None
+
+
 class TestPlanGeneratorInputs(AgentInputs):
     feature_name: str
     feature_description: str
     test_scope: str
+    channel: Literal["nightly", "beta", "release", "esr"] = "nightly"
     model: str | None = None
     max_turns: int | None = None
     effort: str | None = None
@@ -236,6 +321,13 @@ class GitUpliftSource(BaseModel):
     # Full git commit SHA the agent fetches and cherry-picks onto the branch.
     commit: str = Field(
         pattern=FULL_SHA_PATTERN, description="Full git commit SHA to cherry-pick."
+    )
+
+    # The Phabricator revision the commit landed from, so the agent can name it
+    # by its D-number rather than by its position in the stack.
+    revision_id: int | None = Field(
+        default=None,
+        description="Phabricator revision id (the D-number) the commit landed from.",
     )
 
 
@@ -267,25 +359,31 @@ UpliftSource = Annotated[
 
 
 class DatasetEvalInputs(AgentInputs):
-    """Inputs for dataset-eval: one experiment over an eval dataset."""
+    """Inputs for dataset-eval: one experiment over an eval dataset.
+
+    An input left unset takes the agent's default.
+    """
 
     # Weave dataset ref, pinned by version (`name:digest`).
     dataset: str
     agent: Literal["prompt-executor"] = "prompt-executor"
-    harness: Literal["claude_code", "codex"] = "claude_code"
+    harness: Literal[
+        "claude_code", "codex", "oh_my_pi", "opencode", "deepseek_harness"
+    ] = "claude_code"
     model: str | None = None
     effort: str | None = None
     reps: Annotated[int, Field(ge=1)] = 1
     # Row ids to run; all when empty.
     tasks: list[str] = []
-    example_timeout_min: Annotated[int, Field(ge=1)] = 30
+    example_timeout_min: Annotated[int | None, Field(ge=1)] = None
     judge_model: str | None = None
+    judge_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
     # Weave prompt ref with the judge's rubric.
     judge_rubric: str
     # Appended to the experiment's name, for what its configuration doesn't show.
     label: Annotated[str | None, Field(max_length=64)] = None
     # Where the evaluation and traces are logged.
-    weave_project: str = "moz-bugbug/hackbot-evals"
+    weave_project: str | None = None
 
 
 class UpliftInputs(AgentInputs):

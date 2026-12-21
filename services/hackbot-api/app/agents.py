@@ -7,6 +7,7 @@ from pydantic import BaseModel
 from app.schemas import (
     AgentInputs,
     AutowebcompatDiagnosisInputs,
+    AutowebcompatEtpInputs,
     AutowebcompatInterventionInputs,
     AutowebcompatReproInputs,
     BugFixInputs,
@@ -14,6 +15,8 @@ from app.schemas import (
     DatasetEvalInputs,
     FrontendTriageInputs,
     GeckoTriageInputs,
+    PerfFixScoutInputs,
+    PerfTriageInputs,
     TestPlanGeneratorInputs,
     TestRepairFixInputs,
     TestRepairInputs,
@@ -51,8 +54,30 @@ class AgentSpec:
     # reported as an error. Agents that may legitimately finish without acting (or
     # without Phabricator submission tools) must not set it.
     expects_actions: bool = False
+    # Whether this agent's `phabricator.submit_patch` revisions are filed ready for
+    # review. Off by default: new revisions are filed as drafts, so an engineer can
+    # commandeer them and submit for review.
+    submit_patches_for_review: bool = False
     # How long an execution may run; the API-wide default when unset.
     execution_timeout_seconds: int | None = None
+    # The one GitHub repository ("owner/repo") this agent's `github.submit_patch`
+    # actions may open pull requests on; unset, they are refused. It is set here,
+    # not taken from the run, because the run's artifact is agent-written. It must
+    # be the repository of the agent's `[source].repo_url`, since its commit is
+    # built on that checkout.
+    github_repository: str | None = None
+
+
+DEFAULT_RUNNER = "default"
+
+
+def runner_job_name(agent: AgentSpec, runner: str) -> str:
+    """The Cloud Run Job of one of the agent's runners, without the suffix.
+
+    ``default`` is the agent's own Job; any other runner's adds ``--<runner>``,
+    as Terraform names it.
+    """
+    return agent.job_name if runner == DEFAULT_RUNNER else f"{agent.job_name}--{runner}"
 
 
 def model_to_env(inputs: BaseModel) -> dict[str, str]:
@@ -106,6 +131,15 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         job_name="hackbot-agent-autowebcompat-diagnosis",
         input_schema=AutowebcompatDiagnosisInputs,
     ),
+    "autowebcompat-etp": AgentSpec(
+        name="autowebcompat-etp",
+        description=(
+            "Investigate a site breakage report caused by Firefox's Enhanced "
+            "Tracking Protection and propose a fix."
+        ),
+        job_name="hackbot-agent-autowebcompat-etp",
+        input_schema=AutowebcompatEtpInputs,
+    ),
     "build-repair": AgentSpec(
         name="build-repair",
         description="Analyze a Firefox build failure at a specific commit and produce a candidate fix patch.",
@@ -147,6 +181,40 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         # reach the bug with nobody in between.
         auto_apply_actions=False,
         auto_apply_requires_consent=True,
+    ),
+    "perf-fix-scout": AgentSpec(
+        name="perf-fix-scout",
+        description=(
+            "Decide whether a Bugzilla bug is simple enough to solve unattended, "
+            "and if so post the analysis on the bug and start the bug-fix agent "
+            "on it."
+        ),
+        job_name="hackbot-agent-perf-fix-scout",
+        input_schema=PerfFixScoutInputs,
+        # A run records its comment and the bug-fix hand-off only when it judged
+        # the bug simple enough, and vouches for exactly those runs with
+        # `findings.auto_apply`.
+        auto_apply_actions=True,
+        auto_apply_requires_consent=True,
+        # The timeout the agent's hackbot.toml declares. Unset, a run started
+        # through the API gets the API-wide default instead, hours longer than
+        # a verdict should ever take.
+        execution_timeout_seconds=30 * 60,
+    ),
+    "perf-triage": AgentSpec(
+        name="perf-triage",
+        description=(
+            "Rate a Firefox performance bug with the Performance Impact "
+            "Calculator, analysing a linked profile, and set Performance Impact."
+        ),
+        job_name="hackbot-agent-perf-triage",
+        input_schema=PerfTriageInputs,
+        # Writes cf_performance_impact unattended, but only for runs whose rating
+        # held under every value of the inputs the bug left open (findings.auto_apply).
+        auto_apply_actions=True,
+        auto_apply_requires_consent=True,
+        # The #perf-triage notice is how anyone learns a run was held or failed.
+        always_apply_actions=frozenset({"slack.post_message"}),
     ),
     "test-repair": AgentSpec(
         name="test-repair",
@@ -203,6 +271,7 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         job_name="hackbot-agent-autowebcompat-intervention",
         input_schema=AutowebcompatInterventionInputs,
         auto_apply_actions=True,
+        submit_patches_for_review=True,
     ),
     "dataset-eval": AgentSpec(
         name="dataset-eval",

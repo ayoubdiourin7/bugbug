@@ -3,7 +3,8 @@
 Triages one Gecko bug per run and keeps no memory of its own. Each team can add
 its own rules. With no team, the run uses the shared rules for the bug's component. It inventories what the report contains. It reads the diagnostics reporters attach:
 Firefox Profiler captures, logs, crash reports and specs. It records one comment plus
-the field changes it is allowed. These are severity and priority when they are unset,
+the field changes it is allowed. These are severity and priority when they are unset
+(never in a component that `left_to_owner` in `shared/bugzilla.toml` lists for the field),
 needinfo flags, a meta bug in `blocks`, keywords, `regressed_by`, `see_also`, fix tags in
 the whiteboard, a component move, a resolution and the product's security group. On a duplicate, it also adds the team meta bug to the `dupe_of` bug. A bug
 runs again when someone changes it. Each run reads the whole bug, with all comments, and
@@ -82,11 +83,11 @@ flowchart TD
 The agent never holds a Bugzilla key and never writes. It records actions; hackbot-api
 applies them as `hackbot@mozilla.tld` and tags every comment `gecko-triage`.
 
-| Mode          | Model auth                                                                                                                                                                                                                      | Bugzilla key                                                                                                                   |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| Cloud Run job | Workload Identity Federation, with no Anthropic API key. The deploy sets the `ANTHROPIC_FEDERATION_RULE_ID` and the other ids, and the runtime writes the token file (`libs/hackbot-runtime/hackbot_runtime/anthropic_wif.py`). | A shared broker secret from Secret Manager. The Hackbot deploy in mozilla/webservices-infra sets it. Only the broker holds it. |
-| Local, Docker | `ANTHROPIC_API_KEY` in the root `.env`                                                                                                                                                                                          | `BUGZILLA_API_KEY` in the root `.env`, given to the broker only                                                                |
-| Local, host   | `ANTHROPIC_API_KEY` when the shell sets it, else the Claude Code login                                                                                                                                                          | `BUGZILLA_API_KEY` in the broker's terminal                                                                                    |
+| Mode          | Model auth                                                                                                                                                                                                            | Bugzilla key                                                                                                                   |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| Cloud Run job | Workload Identity Federation, with no Anthropic API key. The deploy sets the `ANTHROPIC_FEDERATION_RULE_ID` and the other ids, and the runtime writes the token file (`libs/hackbot-runtime/hackbot_runtime/wif.py`). | A shared broker secret from Secret Manager. The Hackbot deploy in mozilla/webservices-infra sets it. Only the broker holds it. |
+| Local, Docker | `ANTHROPIC_API_KEY` in the root `.env`                                                                                                                                                                                | `BUGZILLA_API_KEY` in the root `.env`, given to the broker only                                                                |
+| Local, host   | `ANTHROPIC_API_KEY` when the shell sets it, else the Claude Code login                                                                                                                                                | `BUGZILLA_API_KEY` in the broker's terminal                                                                                    |
 
 In every mode, the broker serves only read tools. The bot account reads only public bugs,
 and later the Hackbot Bugzilla proxy controls which bugs a key can read. For a local run,
@@ -130,8 +131,8 @@ use a key that cannot read private bugs or private comments.
    removed its actions and ends with no comment fails, unless its decision is
    `watching`, so BugBot runs it again.
 6. `may_apply_unattended` in `agent.py` sets `findings.auto_apply` when the run has a
-   team, the run recorded a comment and the final message carries a decision. A dropped
-   write, a security group, a `needinfo_warning` or a `restricted_warning` sets it to
+   team whose `team.toml` sets `auto_apply = true`, the run recorded a comment and the
+   final message carries a decision. A dropped write, a security group, a `needinfo_warning` or a `restricted_warning` sets it to
    false. A fix tag dropped from a run that is not `analyzed` does not. A close also
    needs its confirm, as "Close verification" says. The hackbot-api entry has
    `auto_apply_requires_consent=True`; with `auto_apply_actions=False` every run waits
@@ -295,15 +296,17 @@ that need a local machine. The skills' wiki steps are switched off. The session 
 `FX_BUG_INVESTIGATION_DIR=/tmp/gecko-triage-investigations`. The `bug-start` skill must
 write its investigation file, and the write guard allows writes only under `/tmp`. A
 PreToolUse hook refuses Write and Edit on any other path. The job container discards the
-file. On the host, it stays in /tmp. The image also has Node 24,
-`@firefox-devtools/profiler-cli@0.13.0`, `webspec-index` 0.14.0, `socorro-cli` 0.6.0 and,
-on amd64, `treeherder-cli` 0.3.1, from their release builds (installed by
-`cargo-binstall`), and Debian's `ffmpeg`.
+file. On the host, it stays in /tmp. The image also has `webspec-index` 0.14.0,
+`socorro-cli` 0.6.0 and, on amd64, `treeherder-cli` 0.3.1, from their release builds
+(installed by `cargo-binstall`), and Debian's `ffmpeg`.
 
-`profiler-cli` refuses a profile in a newer processed format than it knows, and it has
-no option to read the parts that it knows. A new Firefox Profiler release can change the
-format. Then the agent cannot read new profiles until the pin above is updated. Check for
-a new `profiler-cli` release when the agent says that a profile format is not supported.
+`profiler-cli` refuses a profile in a newer processed format than it knows, and a new
+Firefox Profiler release can change the format. So after the checkout, each run runs
+`mach bootstrap` in artifact mode, as the bug-fix agent does. It installs the tree's
+`profiler-cli` and its Node into `~/.mozbuild`, and the tree updates them with the
+Firefox Profiler. In the image, `~/.mozbuild/bin` comes last on `PATH`, so the pinned
+tools above stay in use. A failed bootstrap does not fail the run; the agent then
+reports the profiles as unread. A `mozconfig` that the bootstrap writes is removed.
 
 `hackbot_agents/gecko_triage/shared/limits.toml` sets the step limit and the effort of the
 main agent and of each subagent, and the cost limit of a run. The sessions that analyze
@@ -356,9 +359,11 @@ The run writes `<ARTIFACTS_DIR>/<run_id>/summary.json` (`findings` and the recor
 `actions`) and `logs/agent.log`. Nothing posts: the apply step only runs in hackbot-api.
 
 The runtime's `prepare_repo` fetches and hard-resets whatever `SOURCE_REPO` points at.
-Point it at a spare clone, never at a working tree. `profiler-cli`, `webspec-index`,
-`socorro-cli` and `treeherder-cli` must be on `PATH` for profile, spec, crash and CI
-reading, at the image's versions:
+Point it at a spare clone, never at a working tree. The run bootstraps that clone with
+your own `~/.mozbuild`: it updates the tools there to the clone's versions and installs
+`profiler-cli` into `~/.mozbuild/bin`, so that directory must be on `PATH`.
+`webspec-index`, `socorro-cli` and `treeherder-cli` must be on `PATH` for spec, crash
+and CI reading, at the image's versions:
 `cargo binstall webspec-index@0.14.0 socorro-cli@0.6.0 treeherder-cli@0.3.1`.
 
 ## Inputs
@@ -408,7 +413,7 @@ a change on a `dupe_of` bug that is closed, a meta bug or out of scope. Then `re
 When an expert leads the analysis, the run posts only confirmed facts or a field change, as
 `rules/workflow.md` says under "An expert leads the analysis".
 `needs_info` means the bug still waits for data. The run sets severity and priority in
-both cases. `asked` lists the data the run asked for, never a developer hand-off. A run
+both cases, except where `left_to_owner` in `shared/bugzilla.toml` leaves them to the owners. `asked` lists the data the run asked for, never a developer hand-off. A run
 that ends with `analyzed` and an item in the plan's `asked` fails, and BugBot runs it
 again. A run that ends with `analyzed` and a needinfo on a reporter who is not a
 developer also fails, because that needinfo asks for data. The capture check does not

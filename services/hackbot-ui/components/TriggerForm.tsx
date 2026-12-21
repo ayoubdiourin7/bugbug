@@ -3,7 +3,13 @@
 import { useRouter, useSearchParams } from "next/navigation";
 import { useState } from "react";
 
-import { AGENTS, type AgentValue } from "@/lib/agents";
+import {
+  AGENTS,
+  type AgentValue,
+  DEFAULT_RUNNER,
+  labelWithRunner,
+  runnersFor,
+} from "@/lib/agents";
 import { parseBugId } from "@/lib/bugzilla";
 import { saveRun } from "@/lib/store";
 import type { RunRef } from "@/lib/types";
@@ -13,6 +19,19 @@ function parseAgent(value: string | null): AgentValue {
   return AGENTS.some((a) => a.value === value)
     ? (value as AgentValue)
     : "bug-fix";
+}
+
+const CHANNELS = [
+  { value: "nightly", label: "Nightly" },
+  { value: "beta", label: "Beta" },
+  { value: "release", label: "Release" },
+  { value: "esr", label: "ESR" },
+];
+
+function parseChannel(value: string | null): string {
+  return CHANNELS.some((c) => c.value === value)
+    ? (value as string)
+    : "nightly";
 }
 
 export function TriggerForm() {
@@ -47,6 +66,9 @@ export function TriggerForm() {
   const [testScope, setTestScope] = useState(
     () => params.get("test_scope") ?? ""
   );
+  const [channel, setChannel] = useState(() =>
+    parseChannel(params.get("channel"))
+  );
   const [targetBranch, setTargetBranch] = useState(
     () => params.get("target_branch") ?? ""
   );
@@ -69,9 +91,24 @@ export function TriggerForm() {
   const [judgeRubric, setJudgeRubric] = useState(
     () => params.get("judge_rubric") ?? ""
   );
+  const [judgeModel, setJudgeModel] = useState(
+    () => params.get("judge_model") ?? ""
+  );
+  const [judgeEffort, setJudgeEffort] = useState(
+    () => params.get("judge_effort") ?? ""
+  );
   const [model, setModel] = useState(() => params.get("model") ?? "");
   const [maxTurns, setMaxTurns] = useState(() => params.get("max_turns") ?? "");
   const [effort, setEffort] = useState(() => params.get("effort") ?? "");
+  const [runner, setRunner] = useState(
+    () => params.get("runner") ?? DEFAULT_RUNNER
+  );
+  // Start open when a link or retrigger already sets an optional value.
+  const [optionalSettingsOpen] = useState(() =>
+    ["channel", "runner", "model", "max_turns", "effort"].some((key) =>
+      params.get(key)
+    )
+  );
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,7 +119,19 @@ export function TriggerForm() {
   const isTestPlanAgent = agent === "test-plan-generator";
   const isUpliftAgent = agent === "uplift-resolve";
   const isDatasetEvalAgent = agent === "dataset-eval";
+  // A runner picked for another agent falls back to the default one.
+  const runners = runnersFor(agent);
+  const selectedRunner = runners.includes(runner) ? runner : DEFAULT_RUNNER;
   const needsFailureTasks = isBuildRepairAgent || isTestRepairAgent;
+  const showsEffort = !needsFailureTasks && !isTestRepairFixAgent;
+  const optionalSummary = [
+    isTestPlanAgent &&
+      `Firefox ${CHANNELS.find((c) => c.value === channel)?.label}`,
+    selectedRunner !== DEFAULT_RUNNER && `runner ${selectedRunner}`,
+    model.trim() && `model ${model.trim()}`,
+    maxTurns.trim() && `max turns ${maxTurns.trim()}`,
+    showsEffort && effort.trim() && `effort ${effort.trim()}`,
+  ].filter(Boolean);
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -150,6 +199,7 @@ export function TriggerForm() {
       inputs.feature_name = featureName.trim();
       inputs.feature_description = featureDescription.trim();
       inputs.test_scope = testScope.trim();
+      inputs.channel = channel;
     } else if (isUpliftAgent) {
       if (!targetBranch.trim()) {
         setError("Enter the target uplift branch.");
@@ -184,6 +234,8 @@ export function TriggerForm() {
       }
       if (weaveProject.trim()) inputs.weave_project = weaveProject.trim();
       inputs.judge_rubric = judgeRubric.trim();
+      if (judgeModel.trim()) inputs.judge_model = judgeModel.trim();
+      if (judgeEffort) inputs.judge_effort = judgeEffort;
       if (evalLabel.trim()) inputs.label = evalLabel.trim();
     } else if (!isWebcompatAgent) {
       if (!hasBugId) {
@@ -209,6 +261,7 @@ export function TriggerForm() {
     }
     if (!needsFailureTasks && !isTestRepairFixAgent && effort.trim())
       inputs.effort = effort.trim();
+    if (selectedRunner !== DEFAULT_RUNNER) inputs.runner = selectedRunner;
 
     setSubmitting(true);
     try {
@@ -242,7 +295,7 @@ export function TriggerForm() {
         run_id: run.run_id,
         agent: run.agent,
         status: run.status,
-        label,
+        label: labelWithRunner(label, selectedRunner),
         created_at: new Date().toISOString(),
       });
       router.push(`/runs/${run.run_id}`);
@@ -446,6 +499,9 @@ export function TriggerForm() {
               >
                 <option value="claude_code">claude_code</option>
                 <option value="codex">codex</option>
+                <option value="oh_my_pi">oh_my_pi</option>
+                <option value="opencode">opencode</option>
+                <option value="deepseek_harness">deepseek_harness</option>
               </select>
             </div>
             <div className="field">
@@ -465,7 +521,7 @@ export function TriggerForm() {
               <input
                 id="exampleTimeout"
                 inputMode="numeric"
-                placeholder="30"
+                placeholder="120"
                 value={exampleTimeout}
                 onChange={(e) => setExampleTimeout(e.target.value)}
               />
@@ -505,11 +561,38 @@ export function TriggerForm() {
             />
           </div>
 
+          <div className="row">
+            <div className="field">
+              <label htmlFor="judgeModel">Judge model (optional)</label>
+              <input
+                id="judgeModel"
+                placeholder="claude-sonnet-5-5"
+                value={judgeModel}
+                onChange={(e) => setJudgeModel(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label htmlFor="judgeEffort">Judge effort (optional)</label>
+              <select
+                id="judgeEffort"
+                value={judgeEffort}
+                onChange={(e) => setJudgeEffort(e.target.value)}
+              >
+                <option value="">high (default)</option>
+                <option value="low">low</option>
+                <option value="medium">medium</option>
+                <option value="high">high</option>
+                <option value="xhigh">xhigh</option>
+                <option value="max">max</option>
+              </select>
+            </div>
+          </div>
+
           <div className="field">
             <label htmlFor="weaveProject">Weave project (optional)</label>
             <input
               id="weaveProject"
-              placeholder="moz-bugbug/hackbot-evals"
+              placeholder="moz-bugbug/hackbot-evals-dev"
               value={weaveProject}
               onChange={(e) => setWeaveProject(e.target.value)}
             />
@@ -556,38 +639,81 @@ export function TriggerForm() {
         </>
       )}
 
-      <div className="row">
-        <div className="field">
-          <label htmlFor="model">Model (optional)</label>
-          <input
-            id="model"
-            placeholder="default"
-            value={model}
-            onChange={(e) => setModel(e.target.value)}
-          />
-        </div>
-        <div className="field">
-          <label htmlFor="maxTurns">Max turns (optional)</label>
-          <input
-            id="maxTurns"
-            inputMode="numeric"
-            placeholder="default"
-            value={maxTurns}
-            onChange={(e) => setMaxTurns(e.target.value)}
-          />
-        </div>
-        {!needsFailureTasks && !isTestRepairFixAgent && (
+      <details className="optional-settings" open={optionalSettingsOpen}>
+        <summary>
+          Optional settings
+          {optionalSummary.length > 0 && (
+            <span className="muted"> · {optionalSummary.join(" · ")}</span>
+          )}
+        </summary>
+
+        {isTestPlanAgent && (
           <div className="field">
-            <label htmlFor="effort">Effort (optional)</label>
-            <input
-              id="effort"
-              placeholder="default"
-              value={effort}
-              onChange={(e) => setEffort(e.target.value)}
-            />
+            <label htmlFor="channel">Firefox build</label>
+            <select
+              id="channel"
+              value={channel}
+              onChange={(e) => setChannel(e.target.value)}
+            >
+              {CHANNELS.map((c) => (
+                <option key={c.value} value={c.value}>
+                  {c.label}
+                </option>
+              ))}
+            </select>
           </div>
         )}
-      </div>
+
+        {runners.length > 1 && (
+          <div className="field">
+            <label htmlFor="runner">Runner</label>
+            <select
+              id="runner"
+              value={selectedRunner}
+              onChange={(e) => setRunner(e.target.value)}
+            >
+              {runners.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
+
+        <div className="row">
+          <div className="field">
+            <label htmlFor="model">Model</label>
+            <input
+              id="model"
+              placeholder="default"
+              value={model}
+              onChange={(e) => setModel(e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="maxTurns">Max turns</label>
+            <input
+              id="maxTurns"
+              inputMode="numeric"
+              placeholder="default"
+              value={maxTurns}
+              onChange={(e) => setMaxTurns(e.target.value)}
+            />
+          </div>
+          {showsEffort && (
+            <div className="field">
+              <label htmlFor="effort">Effort</label>
+              <input
+                id="effort"
+                placeholder="default"
+                value={effort}
+                onChange={(e) => setEffort(e.target.value)}
+              />
+            </div>
+          )}
+        </div>
+      </details>
 
       <div className="field checkbox-field">
         <label>

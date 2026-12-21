@@ -37,6 +37,8 @@ from bugbug.utils import (
     download_model,
     escape_markdown,
     get_secret,
+    index_url,
+    lazy_index_url,
     setup_libmozdata,
     zstd_compress,
     zstd_decompress,
@@ -50,14 +52,16 @@ setup_libmozdata()
 TEST_INFOS_DB = "data/test_info.json"
 db.register(
     TEST_INFOS_DB,
-    "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.landings_risk_report.latest/artifacts/public/test_info.json.zst",
+    lazy_index_url(
+        "project.bugbug.landings_risk_report.latest/artifacts/public/test_info.json.zst"
+    ),
     2,
 )
 
-PAST_REGRESSIONS_BY_URL = "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_regressions_by_{dimension}.json.zst"
-PAST_FIXED_BUGS_BY_URL = "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_fixed_bugs_by_{dimension}.json.zst"
-PAST_REGRESSION_BLOCKED_BUGS_BY_URL = "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_regression_blocked_bugs_by_{dimension}.json.zst"
-PAST_FIXED_BUG_BLOCKED_BUGS_BY_URL = "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_fixed_bug_blocked_bugs_by_{dimension}.json.zst"
+PAST_REGRESSIONS_BY_INDEX_PATH = "project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_regressions_by_{dimension}.json.zst"
+PAST_FIXED_BUGS_BY_INDEX_PATH = "project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_fixed_bugs_by_{dimension}.json.zst"
+PAST_REGRESSION_BLOCKED_BUGS_BY_INDEX_PATH = "project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_regression_blocked_bugs_by_{dimension}.json.zst"
+PAST_FIXED_BUG_BLOCKED_BUGS_BY_INDEX_PATH = "project.bugbug.past_bugs_by_unit.latest/artifacts/public/past_fixed_bug_blocked_bugs_by_{dimension}.json.zst"
 
 
 FUZZING_METABUG_ID = 316898
@@ -143,7 +147,12 @@ class LandingsRiskReportGenerator(object):
 
         logger.info("Updating commits DB...")
 
-        latest_commit = collections.deque(repository.get_commits(), maxlen=1).pop()
+        # Start after the last commit of the DB, not the last filtered one, or the commits after it
+        # that are filtered out (e.g. backouts) would be mined (and added to the DB) again.
+        latest_commit = repository.get_last_commit(
+            include_no_bug=True, include_backouts=True, include_ignored=True
+        )
+        assert latest_commit is not None
 
         repository.download_commits(
             repo_dir,
@@ -181,16 +190,24 @@ class LandingsRiskReportGenerator(object):
 
         for dimension in ["component", "directory", "file", "function"]:
             self.past_regressions_by[dimension] = _download_past_bugs(
-                PAST_REGRESSIONS_BY_URL.format(dimension=dimension)
+                index_url(PAST_REGRESSIONS_BY_INDEX_PATH.format(dimension=dimension))
             )
             self.past_fixed_bugs_by[dimension] = _download_past_bugs(
-                PAST_FIXED_BUGS_BY_URL.format(dimension=dimension)
+                index_url(PAST_FIXED_BUGS_BY_INDEX_PATH.format(dimension=dimension))
             )
             self.past_regression_blocked_bugs_by[dimension] = _download_past_bugs(
-                PAST_REGRESSION_BLOCKED_BUGS_BY_URL.format(dimension=dimension)
+                index_url(
+                    PAST_REGRESSION_BLOCKED_BUGS_BY_INDEX_PATH.format(
+                        dimension=dimension
+                    )
+                )
             )
             self.past_fixed_bug_blocked_bugs_by[dimension] = _download_past_bugs(
-                PAST_FIXED_BUG_BLOCKED_BUGS_BY_URL.format(dimension=dimension)
+                index_url(
+                    PAST_FIXED_BUG_BLOCKED_BUGS_BY_INDEX_PATH.format(
+                        dimension=dimension
+                    )
+                )
             )
 
     def get_prev_bugs(
@@ -230,14 +247,14 @@ class LandingsRiskReportGenerator(object):
             if found:
                 paths.remove(path)
 
-        for path in paths:
+        for path in list(paths):
             if path in past_bugs_by["file"]:
                 past_bugs += past_bugs_by["file"][path]
                 paths.remove(path)
 
-        for path, directories in zip(paths, repository.get_directories(paths)):
+        for path in list(paths):
             found = False
-            for directory in directories:
+            for directory in repository.get_directories(path):
                 if directory in past_bugs_by["directory"]:
                     found = True
                     past_bugs += past_bugs_by["directory"][directory]
@@ -1859,7 +1876,7 @@ Last 3 months: {format_maintenance_effectiveness(relativedelta(months=3))}
 
 Find the full report with fancy charts at [https://changes.moz.tools/team.html?{report_url_querystring}](https://changes.moz.tools/team.html?{report_url_querystring}).
 
-Report bugs or enhancement requests on [https://github.com/mozilla/bugbug](https://github.com/mozilla/bugbug) or to [mcastelluccio@mozilla.com](mailto:mcastelluccio@mozilla.com).
+Report bugs or enhancement requests on [https://github.com/mozilla/ai-dev](https://github.com/mozilla/ai-dev) or to [mcastelluccio@mozilla.com](mailto:mcastelluccio@mozilla.com).
 """
             )
 

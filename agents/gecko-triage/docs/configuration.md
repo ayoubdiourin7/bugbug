@@ -49,6 +49,8 @@ whose component no team lists, or more than one team lists.
 | Key                                               | Meaning                                                                                                                 |
 | ------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------- |
 | `label`                                           | How the prompt names the area, for example "Firefox Graphics"                                                           |
+| `auto_run`                                        | Optional, default `false`. `true`: automation may start runs for the team's bugs.                                       |
+| `auto_apply`                                      | Optional, default `false`. `true`: a run may vouch for unattended apply (`findings.auto_apply`). `false`: never.        |
 | `comment.capture_marker`, `comment.capture_block` | A request that names the marker must quote the block verbatim. A comment may name the marker to cite a capture.         |
 | `comment.capture_labels`                          | Optional. UI labels from the block. Two of them outside the block mean retyped steps, and the hook refuses the comment. |
 | `[[components]]`                                  | One entry per component: `product`, `component`, `trees` (the code), `doc_trees`, `notes`                               |
@@ -104,6 +106,15 @@ whiteboard field, `meta_summary` is the summary pattern of a meta bug, and `whit
 holds the agent's skip tag, `[gecko-triage:skip]`, and the fix tags it may add to an
 analyzed bug, `easy_fix` and `gfb_candidate`.
 
+`left_to_owner` in `shared/bugzilla.toml` has two lists of components, as
+`"Product :: Component"`: `severity` and `priority`. The owners of a listed component set
+that field themselves, for example because they find new bugs with a query for severity
+`--`. The lists apply with or without a team. On a bug in a listed component, the user
+prompt tells the model not to set the field, and the update hook refuses a change to it,
+also on a move into such a component. The comment and the other changes stay as they
+are. A bug filed by staff in a component of the `severity` list keeps severity `--`, so
+the preflight skip for staff bugs with a severity does not apply to it.
+
 The team's `meta-bugs.md` table is also the list of meta bugs the agent may add to
 `blocks`. Every table row must carry a bug id, or the run stops. A run with no team has
 no list, so it adds no meta bug.
@@ -128,11 +139,11 @@ may post without the tag.
 
 These are the standard Hackbot and BugBot settings, the same as for other agents.
 
-| Setting                 | Where                                                                          | Effect                                                                                                                                                                                           |
-| ----------------------- | ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Manual or automatic     | `auto_apply_actions` on `gecko-triage` in `services/hackbot-api/app/agents.py` | `False`: every run waits in the Hackbot UI for a person. `True`: a run that vouches for itself (`findings.auto_apply`) reaches the bug with nobody in between. A run with no team never vouches. |
-| How often runs start    | `every_hours` for `gecko_triage` in BugBot's `configs/rules.json`              | The BugBot rule acts once per interval and picks the bugs changed since its last run                                                                                                             |
-| How many runs at a time | `max_triggers` in the same entry                                               | The rest wait for the next cron                                                                                                                                                                  |
+| Setting                 | Where                                                                          | Effect                                                                                                                                                                                                                            |
+| ----------------------- | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Manual or automatic     | `auto_apply_actions` on `gecko-triage` in `services/hackbot-api/app/agents.py` | `False`: every run waits in the Hackbot UI for a person. `True`: a run that vouches for itself (`findings.auto_apply`) reaches the bug with nobody in between. A run with no team, or a team without `auto_apply`, never vouches. |
+| How often runs start    | `every_hours` for `gecko_triage` in BugBot's `configs/rules.json`              | The BugBot rule acts once per interval and picks the bugs changed since its last run                                                                                                                                              |
+| How many runs at a time | `max_triggers` in the same entry                                               | The rest wait for the next cron                                                                                                                                                                                                   |
 
 The first is a hackbot-api deploy; the other two wait for a BugBot release.
 
