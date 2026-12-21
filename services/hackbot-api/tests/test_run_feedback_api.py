@@ -7,6 +7,7 @@ from app.schemas import Identity, IdentityProvider
 from conftest import _statement_values
 
 RUN_ID = uuid.uuid4()
+IDENTITY = {"provider": "bugzilla", "id": "793376", "nick": "adiouri"}
 
 
 class _FakeDB:
@@ -30,7 +31,8 @@ def db():
     return _FakeDB()
 
 
-def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
+@pytest.fixture(autouse=True)
+def accounts(monkeypatch):
     accounts = []
 
     async def fake_find_or_create_account(db, identity):
@@ -38,15 +40,17 @@ def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
         return 17
 
     monkeypatch.setattr(feedback, "find_or_create_account", fake_find_or_create_account)
+    return accounts
 
+
+def test_rating_is_stored(client, db, accounts):
     response = client.post(
-        "/feedback/bugzilla",
+        "/feedback/bugzilla/rating",
         json={
             "run_id": str(RUN_ID),
             "action_id": 42,
             "rating": "helpful",
-            "text": "It edited the wrong file.",
-            "identity": {"provider": "bugzilla", "id": "793376", "nick": "adiouri"},
+            "identity": IDENTITY,
         },
     )
 
@@ -62,10 +66,27 @@ def test_feedback_stores_rating_and_comment(client, db, monkeypatch):
         "account_id": 17,
         "rating": "helpful",
     }
+    assert db.added == []
+    assert db.commits == 1
+
+
+def test_comment_is_stored(client, db):
+    response = client.post(
+        "/feedback/bugzilla/comment",
+        json={
+            "run_id": str(RUN_ID),
+            "action_id": 42,
+            "text": "It edited the wrong file.",
+            "identity": IDENTITY,
+        },
+    )
+
+    assert response.status_code == 204
     (comment,) = db.added
     assert (comment.action_id, comment.account_id, comment.text) == (
         42,
         17,
         "It edited the wrong file.",
     )
+    assert db.statements == []
     assert db.commits == 1

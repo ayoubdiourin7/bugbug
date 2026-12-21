@@ -8,7 +8,6 @@ from pydantic import (
     ConfigDict,
     Field,
     StringConstraints,
-    field_validator,
     model_validator,
 )
 
@@ -66,20 +65,15 @@ class FeedbackRequest(BaseModel):
 
     run_id: UUID
     action_id: int | None = None
-    rating: FeedbackRating | None = None
-    text: str | None = None
     identity: Identity
 
-    @field_validator("text")
-    @classmethod
-    def _blank_text_is_none(cls, text: str | None) -> str | None:
-        return text if text and text.strip() else None
 
-    @model_validator(mode="after")
-    def _require_rating_or_text(self) -> FeedbackRequest:
-        if not self.rating and not self.text:
-            raise ValueError("provide at least one of rating or text")
-        return self
+class RatingRequest(FeedbackRequest):
+    rating: FeedbackRating
+
+
+class CommentRequest(FeedbackRequest):
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
 
 
 class AgentInputs(BaseModel):

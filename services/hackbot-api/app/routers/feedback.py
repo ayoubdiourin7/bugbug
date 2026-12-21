@@ -9,46 +9,54 @@ from app.accounts import find_or_create_account
 from app.auth import require_api_key
 from app.database.connection import get_db
 from app.database.models import RunFeedbackComment, RunFeedbackRating
-from app.schemas import FeedbackRequest, Source
+from app.schemas import CommentRequest, RatingRequest, Source
 
 router = APIRouter(dependencies=[Depends(require_api_key)])
 
 
-@router.post("/feedback/{source}", status_code=status.HTTP_204_NO_CONTENT)
-async def submit_feedback(
+@router.post("/feedback/{source}/rating", status_code=status.HTTP_204_NO_CONTENT)
+async def submit_rating(
     source: Source,
-    feedback: FeedbackRequest,
+    rating: RatingRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
 ) -> None:
-    """Store a person's rating and/or comment on a run, or on one of its actions.
+    """Store a person's rating of a run, or of one of its actions.
 
     A new rating from the same person replaces their old one.
     """
-    account_id = await find_or_create_account(db, feedback.identity)
+    account_id = await find_or_create_account(db, rating.identity)
+    await db.execute(
+        pg_insert(RunFeedbackRating)
+        .values(
+            run_id=rating.run_id,
+            action_id=rating.action_id,
+            source=source,
+            account_id=account_id,
+            rating=rating.rating,
+        )
+        .on_conflict_do_update(
+            index_elements=["run_id", "action_id", "source", "account_id"],
+            set_={"rating": rating.rating, "updated_at": func.now()},
+        )
+    )
+    await db.commit()
 
-    if feedback.rating:
-        await db.execute(
-            pg_insert(RunFeedbackRating)
-            .values(
-                run_id=feedback.run_id,
-                action_id=feedback.action_id,
-                source=source,
-                account_id=account_id,
-                rating=feedback.rating,
-            )
-            .on_conflict_do_update(
-                index_elements=["run_id", "action_id", "source", "account_id"],
-                set_={"rating": feedback.rating, "updated_at": func.now()},
-            )
+
+@router.post("/feedback/{source}/comment", status_code=status.HTTP_204_NO_CONTENT)
+async def submit_comment(
+    source: Source,
+    comment: CommentRequest,
+    db: Annotated[AsyncSession, Depends(get_db)],
+) -> None:
+    """Store a person's free-text feedback on a run, or on one of its actions."""
+    account_id = await find_or_create_account(db, comment.identity)
+    db.add(
+        RunFeedbackComment(
+            run_id=comment.run_id,
+            action_id=comment.action_id,
+            source=source,
+            account_id=account_id,
+            text=comment.text,
         )
-    if feedback.text:
-        db.add(
-            RunFeedbackComment(
-                run_id=feedback.run_id,
-                action_id=feedback.action_id,
-                source=source,
-                account_id=account_id,
-                text=feedback.text,
-            )
-        )
+    )
     await db.commit()
