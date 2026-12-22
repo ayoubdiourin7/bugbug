@@ -51,13 +51,12 @@ async def submit_comment(
 ) -> None:
     """Store a person's free-text feedback on a run, or on one of its actions."""
     account_id = await find_or_create_account(db, comment.identity)
-    db.add(
-        RunFeedbackComment(
-            run_id=comment.run_id,
-            action_id=comment.action_id,
-            source=source,
-            account_id=account_id,
-            text=comment.text,
-        )
+    feedback_comment = RunFeedbackComment(
+        run_id=comment.run_id,
+        action_id=comment.action_id,
+        source=source,
+        account_id=account_id,
+        text=comment.text,
     )
+    db.add(feedback_comment)
     await db.commit()
