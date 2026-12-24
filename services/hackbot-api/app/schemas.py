@@ -73,7 +73,16 @@ class RatingRequest(FeedbackRequest):
 
 
 class CommentRequest(FeedbackRequest):
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    text: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None
+    ) = None
+    categories: list[str] = []
+
+    @model_validator(mode="after")
+    def _require_text_or_categories(self) -> CommentRequest:
+        if not self.text and not self.categories:
+            raise ValueError("provide text or at least one category")
+        return self
 
 
 class AgentInputs(BaseModel):
