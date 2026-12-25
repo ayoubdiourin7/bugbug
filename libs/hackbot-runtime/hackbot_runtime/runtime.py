@@ -182,10 +182,12 @@ def _finish(ctx: HackbotContext, outcome: object) -> int:
         ctx.publish_changes()
     except Exception as exc:
         log.exception("Failed to publish source changes")
-        error = f"Failed to publish source changes: {type(exc).__name__}: {exc}"
-        payload["status"] = "error"
-        payload["error"] = f"{payload['error']}\n{error}" if payload["error"] else error
-        exit_code = 1
+        if payload["status"] != "error":
+            payload["status"] = "error"
+            payload["error"] = (
+                f"Failed to publish source changes: {type(exc).__name__}: {exc}"
+            )
+            exit_code = 1
 
     payload["agent_version"] = ctx.config.agent_version
 
