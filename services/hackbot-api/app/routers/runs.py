@@ -7,6 +7,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import Response
 from hackbot_client import HackbotClient
+from phabricator_client import PhabricatorClient
 from pydantic import BeforeValidator, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -29,6 +30,7 @@ from app.database.connection import get_db
 from app.database.models import Account, Run, RunAction
 from app.hackbot_client import get_hackbot_client
 from app.jobs import ExecutionStatus
+from app.phabricator_client import get_phabricator_client
 from app.schemas import (
     AgentDescriptor,
     ArtifactRef,
@@ -151,20 +153,20 @@ async def create_run(
 
     # Where the run goes, settled before the run is claimed, so a request that
     # can't run leaves no failed run holding its dedupe key. The default runner
-    # is the agent's own Cloud Run Job; any other is looked up in what infra
-    # applied. The lookups are network calls, so they come before any query
+    # is the agent's own Cloud Run Job; any other is looked up in the agent's
+    # deployment record. The lookups are network calls, so they come before any query
     # here: no transaction is held across them.
     job_name = runner_job_name(agent, inputs.runner)
     input_env = (agent.build_env or model_to_env)(inputs)
     batch_spec = None
     if inputs.runner != DEFAULT_RUNNER:
-        applied = await registry.applied_runner(agent.name, inputs.runner)
-        if applied is None:
+        deployed = await registry.deployed_runner(agent.name, inputs.runner)
+        if deployed is None:
             raise HTTPException(
                 status_code=422,
                 detail=f"{agent.name} has no runner {inputs.runner!r}",
             )
-        if applied["runtime"] == "cloud_batch":
+        if deployed["runtime"] == "cloud_batch":
             batch_spec = await registry.batch_job_spec(agent.name, inputs.runner)
             if batch_spec is None:
                 raise HTTPException(
@@ -175,11 +177,11 @@ async def create_run(
                 batch.check_env(input_env)
             except batch.EnvTooLargeError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
-        elif applied["runtime"] != "cloud_run_job":
+        elif deployed["runtime"] != "cloud_run_job":
             raise HTTPException(
                 status_code=422,
                 detail=f"{agent.name}'s runner {inputs.runner!r} runs on "
-                f"{applied['runtime']}, which this API can't start",
+                f"{deployed['runtime']}, which this API can't start",
             )
 
     parent = None
@@ -286,9 +288,7 @@ async def create_run(
         if batch_spec is not None:
             images = await registry.deployed_images(agent.name)
             if images is None:
-                raise RuntimeError(
-                    f"{agent.name} has no deployed images that fit its applied shape"
-                )
+                raise RuntimeError(f"{agent.name} has no deployed images")
             job = batch.build_job(
                 batch_spec,
                 images,
@@ -494,6 +494,7 @@ async def apply_run_actions(
     run_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     hackbot_client: Annotated[HackbotClient, Depends(get_hackbot_client)],
+    phabricator_client: Annotated[PhabricatorClient, Depends(get_phabricator_client)],
 ) -> list[RunActionDoc]:
     """Manually apply all of a run's pending actions (apply-all).
 
@@ -503,7 +504,7 @@ async def apply_run_actions(
     run = await db.get(Run, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    await apply_all_pending(db, run, hackbot_client)
+    await apply_all_pending(db, run, hackbot_client, phabricator_client)
     return await _list_actions(db, run_id)
 
 

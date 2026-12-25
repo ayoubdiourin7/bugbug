@@ -48,12 +48,6 @@ Name = Annotated[
 ]
 EnvOption = Annotated[Env, typer.Option("--env")]
 DryRun = Annotated[bool, typer.Option("--dry-run")]
-RecordOnly = Annotated[
-    bool,
-    typer.Option(
-        help="Only write the record (after the API's migrations); the Terraform apply that follows puts the images on."
-    ),
-]
 Output = Annotated[
     Path | None,
     typer.Option(help="Where to write what happened, as JSON (for later steps)."),
@@ -123,24 +117,12 @@ def manifest_(
         Path | None,
         typer.Option(help="Exit 1 if this file differs from what would be generated."),
     ] = None,
-    pending: Annotated[
-        Path | None,
-        typer.Option(help="The open bot PR's agents.json, to keep images it pinned."),
-    ] = None,
-    images: Annotated[
-        Path | None,
-        typer.Option(
-            help="JSON of images just built, {agent: {container: digest}}, as resolve-images writes."
-        ),
-    ] = None,
     agents_dir: AgentsDir = Path("agents"),
 ) -> None:
     """Generate agents.json from every agent's [deploy] table."""
     result, changes = manifest.build_manifest(
         manifest.load_configs(agents_dir),
         _read_json(previous),
-        pending=_read_json(pending),
-        images=_read_json(images),
     )
     text = manifest.dumps(result)
     for name, change in sorted(changes.items()):
@@ -167,41 +149,6 @@ def info(agent: str, agents_dir: AgentsDir = Path("agents")) -> None:
     print(f"CONFIG_HASH={manifest.config_hash(agent, entry)}")
     print(f"RUNNERS={runners}")
     print(f"HAS_BROKER={'true' if config.has_broker else 'false'}")
-
-
-@app.command()
-def resolve_images(
-    agent: str,
-    tag: Annotated[str, typer.Option(help="The tag the build pushed: its commit.")],
-    repository: Annotated[
-        str, typer.Option(help="host/project/repository the images are in.")
-    ],
-    output: Annotated[Path, typer.Option(help="Where to write the JSON.")],
-    agents_dir: AgentsDir = Path("agents"),
-) -> None:
-    """Write {agent: {container: digest}} for the images a build pushed.
-
-    Writes {} when they were built for a shape the agent no longer has.
-    """
-    config = manifest.load_config(agents_dir / agent / "hackbot.toml")
-    if config is None:
-        print(f"{agent} has no [deploy] table", file=sys.stderr)
-        raise typer.Exit(1)
-    entry = config.manifest_entry()
-    images = deploy.built_images(
-        GoogleCloud(),
-        repository,
-        agent,
-        tag,
-        manifest.config_hash(agent, entry),
-        config.has_broker,
-    )
-    if images is None:
-        print(
-            f"{agent}'s images at {tag} were built for an older shape; nothing to pin",
-            file=sys.stderr,
-        )
-    output.write_text(json.dumps({agent: images} if images else {}, indent=2) + "\n")
 
 
 @app.command()
@@ -346,12 +293,21 @@ def release_(
     digests: Annotated[
         Path, typer.Option(help="Where the build wrote its .digest files.")
     ],
+    root: Root = Path("."),
 ) -> None:
-    """Deploy what the plan lists and the build built; fail naming what didn't make it."""
+    """Deploy what the plan lists and the build built; fail naming what didn't make it.
+
+    An agent is recorded with its shape from this checkout's hackbot.toml.
+    """
     planned = [release.Planned.parse(line) for line in plan.read_text().splitlines()]
     cloud = GoogleCloud()
     released, failed = release.run(
-        cloud, deploy.ENVIRONMENTS[env], planned, digests, actor=_actor(cloud)
+        cloud,
+        deploy.ENVIRONMENTS[env],
+        planned,
+        digests,
+        actor=_actor(cloud),
+        root=root,
     )
     print(f"Released to {env}:")
     for line in released or ["nothing"]:
@@ -445,8 +401,14 @@ def deploy_(
         bool, typer.Option(help="Deploy even if a newer build is already running.")
     ] = False,
     dry_run: DryRun = False,
+    root: Root = Path("."),
 ) -> None:
-    """Deploy images to an environment."""
+    """Record images for an environment; its next Terraform apply puts them on.
+
+    An agent is recorded with its shape from this checkout's hackbot.toml,
+    which must be the shape its images were built for. Run spacelift-apply
+    (or let the environment's next apply run) afterwards.
+    """
     kind, short = deploy.split_id(name)
     cloud = GoogleCloud()
     common = {"force": force, "dry_run": dry_run, "actor": _actor(cloud)}
@@ -471,9 +433,36 @@ def deploy_(
         if broker_image:
             images["broker"] = broker_image
         result = deploy.deploy_agent(
-            cloud, short, deploy.ENVIRONMENTS[env], images, **common
+            cloud,
+            short,
+            deploy.ENVIRONMENTS[env],
+            images,
+            shape=release.agent_shape(root, short),
+            **common,
         )
     _report(result)
+
+
+@app.command("backfill-shapes")
+def backfill_shapes(
+    env: EnvOption,
+    dry_run: DryRun = False,
+    agents_dir: AgentsDir = Path("agents"),
+) -> None:
+    """Add each agent's shape to its records in an environment, where they lack one.
+
+    One-off, before Terraform reads shapes from records. Shapes come from
+    this checkout's hackbot.toml files, and go only where a record's (or
+    history entry's) config_hash says its images were built for that shape.
+    """
+    shapes = {
+        name: config.manifest_entry()
+        for name, config in manifest.load_configs(agents_dir).items()
+    }
+    for line in deploy.backfill_shapes(
+        GoogleCloud(), deploy.ENVIRONMENTS[env], shapes, dry_run=dry_run
+    ):
+        print(line)
 
 
 @app.command()
@@ -481,7 +470,6 @@ def rollback(
     name: Name,
     env: EnvOption,
     dry_run: DryRun = False,
-    record_only: RecordOnly = False,
     output: Output = None,
     request: Annotated[
         str | None,
@@ -502,7 +490,6 @@ def rollback(
             deploy.ENVIRONMENTS[env],
             request=request or None,
             dry_run=dry_run,
-            record_only=record_only,
             actor=_actor(cloud),
         ),
         output,
@@ -521,7 +508,6 @@ def promote(
         ),
     ] = None,
     dry_run: DryRun = False,
-    record_only: RecordOnly = False,
     output: Output = None,
 ) -> None:
     """Deploy the images one environment runs to another."""
@@ -534,7 +520,6 @@ def promote(
             deploy.ENVIRONMENTS[target],
             revision=revision,
             dry_run=dry_run,
-            record_only=record_only,
             actor=_actor(cloud),
         ),
         output,

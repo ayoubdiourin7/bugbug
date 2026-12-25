@@ -83,7 +83,7 @@ class Task(BaseTask[ResultT]):
         task_config: TaskConfig,
         run_tracker: RunTracker,
         emulator: AndroidEmulator | None = None,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker)
         self.android = emulator is not None
         if emulator is not None:
@@ -158,7 +158,7 @@ class TestPlan(Task):
         run_tracker: RunTracker,
         input_data: AutoWebcompatInput,
         bugzilla_mcp_server: McpServerConfig,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker)
         self.input_data = input_data
         if self.input_data.type == "bug_id":
@@ -223,7 +223,7 @@ class BugReproduction(Task):
         screenshot_dir: Path,
         chrome: Browser,
         emulator: AndroidEmulator | None = None,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker, emulator)
         self.input_data = input_data
         self.firefox = firefox
@@ -333,7 +333,7 @@ class StepsReproduction(Task):
         firefox: Browser,
         steps: str,
         emulator: AndroidEmulator | None = None,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker, emulator)
         self.steps = steps
         self.add_mcp_server(
@@ -435,7 +435,7 @@ class InitialReproduction:
 
 
 class ReproductionResults:
-    def __init__(self, publish_file: PublishFile, plan_result: TestPlanResult):
+    def __init__(self, publish_file: PublishFile, plan_result: TestPlanResult) -> None:
         self.plan_result = plan_result
         self.publish_file = publish_file
         self.results: dict[
@@ -469,8 +469,8 @@ class ReproductionResults:
     def failure_reason(self) -> str | None:
         if self.reproduced:
             return None
-        for result in self.results.values():
-            # Return the first failure reason we got
+
+        for result in reversed(self.results.values()):
             if (
                 isinstance(result, ReproductionResult)
                 and result.failure_reason is not None
@@ -693,8 +693,8 @@ async def run_autowebcompat_repro(
             and test_plan_result.affects_platforms == ["android"]
         ):
             result = repro_results.into_result()
-            result.summary = "Issue was identified as Android only and didn't reproduce on desktop nightly"
-            result.failure_reason = "unsupported_android"
+            result.summary = "Issue was identified as Android only and didn't reproduce on desktop nightly; no Android emulator is available"
+            result.failure_reason = "android_unavailable"
             return result
 
         # If we don't think this is ESR only, try stable
