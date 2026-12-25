@@ -50,13 +50,13 @@ class HackbotClient:
             key_file: Path to a service account key file, for running outside
                 GCP without a metadata server (optional)
             audience: Audience of service account tokens; must match the one
-                the Hackbot API accepts (required unless `api_key` is set)
+                the Hackbot API accepts (defaults to `base_url`)
             timeout_seconds: HTTP request timeout
         """
         self._base_url = base_url.rstrip("/")
         self._api_key = api_key
         self._key_file = key_file
-        self._audience = audience
+        self._audience = audience or self._base_url
         self._http = httpx.AsyncClient(timeout=timeout_seconds)
         self._credentials: credentials.Credentials | None = None
 
