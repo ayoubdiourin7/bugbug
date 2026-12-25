@@ -19,7 +19,7 @@ REPORT_REMINDER = (
     "Before you finish: if in this run you got stuck on a blocker, or had to fix or "
     "work around a problem in your environment or tools yourself, record "
     "`feedback_report_problem` for each one you have not reported yet. If there "
-    "were none, record nothing. Then give your final answer again."
+    "were none, record nothing."
 )
 
 
