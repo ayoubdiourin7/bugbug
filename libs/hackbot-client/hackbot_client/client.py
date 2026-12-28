@@ -75,8 +75,6 @@ class HackbotClient:
         await self.close()
 
     def _refresh_credentials(self) -> None:
-        if not self._audience:
-            raise ValueError("audience is required for service account auth")
         request = google_requests.Request()
         if self._credentials is None:
             if self._key_file:
