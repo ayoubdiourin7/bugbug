@@ -13,7 +13,7 @@ import multiprocessing as mp
 import pickle
 import random
 import statistics
-from functools import reduce
+from functools import cache, reduce
 from typing import Any, Callable, Collection, Iterable, Mapping, Sequence, Set
 
 import numpy as np
@@ -28,6 +28,7 @@ from tqdm import tqdm
 
 from bugbug import (
     commit_features,
+    profiling,
     repository,
     test_scheduling,
     test_scheduling_features,
@@ -54,34 +55,43 @@ def get_commit_map(
     return commit_map
 
 
+@cache
 def _get_cost(config: str) -> int:
+    # Configurations on cloud workers are ordered by machine time, configurations on
+    # hardware workers are more expensive and ordered by the size of their pool.
     costs = [
         (("build", "opt"), 1),
         (("build", "debug"), 2),
         (("build", "plain"), 3),
         (("linux2404-64", "opt"), 2),
         (("linux2404-64", "debug"), 3),
-        (("linux1804-64", "opt"), 4),
-        (("linux1804-64", "debug"), 5),
-        (("linux2204-64", "opt"), 4),
-        (("linux2204-64", "debug"), 5),
+        (("linux2204-64-wayland", "opt"), 4),
+        (("linux2204-64-wayland", "debug"), 5),
         (("windows11", "opt"), 6),
         (("windows11", "debug"), 7),
-        (("windows10", "opt"), 8),
-        (("windows10", "debug"), 9),
-        (("android-em", "opt"), 10),
-        (("android-em", "debug"), 11),
-        (("mac", "opt"), 12),
-        (("mac", "debug"), 13),
-        (("asan", "opt"), 14),
-        (("asan", "debug"), 15),
-        (("linux1804-32", "opt"), 16),
-        (("linux1804-32", "debug"), 17),
-        (("android-hw", "opt"), 18),
-        (("android-hw", "debug"), 19),
-        (("tsan", "opt"), 20),
-        (("tsan", "debug"), 21),
-        (("test-linux1804-64-qr/opt-*",), 1),
+        (("asan", "opt"), 8),
+        (("asan", "debug"), 9),
+        (("windows10", "opt"), 10),
+        (("windows10", "debug"), 11),
+        (("android-em", "opt"), 12),
+        (("android-em", "debug"), 13),
+        # Windows ASan configs have no build type in their name, but are opt.
+        (("windows", "asan"), 14),
+        (("tsan", "opt"), 15),
+        (("tsan", "debug"), 16),
+        (("macosx1500-aarch64/", "opt"), 17),
+        (("macosx1500-aarch64/", "debug"), 18),
+        (("macosx1470-64", "opt"), 19),
+        (("macosx1470-64", "debug"), 20),
+        # Windows 11 24H2 opt runs on hardware workers, 25H2 on VMs.
+        (("windows11-64-24h2", "opt"), 21),
+        (("macosx1015-64", "opt"), 22),
+        (("macosx1015-64", "debug"), 23),
+        (("android-hw", "opt"), 24),
+        (("android-hw", "debug"), 25),
+        (("macosx1500-aarch64-vms", "opt"), 26),
+        (("macosx1500-aarch64-vms", "debug"), 27),
+        (("windows11-64-24h2-hw-ref",), 28),
     ]
 
     for substrings, cost in reversed(costs):
@@ -173,6 +183,7 @@ def _generate_equivalence_sets(
     return groups
 
 
+@profiling.marker("Solver", "load the equivalence sets")
 def _get_equivalence_sets(min_redundancy_confidence: float):
     try:
         with open(f"equivalence_sets_{min_redundancy_confidence}.pickle", "rb") as fr:
@@ -213,7 +224,8 @@ def _solve_optimization(solver: pywraplp.Solver) -> bool:
     # The MIP solver is usually fast (milliseconds). If we hit a weird problem,
     # accept a suboptimal solution after 10 seconds.
     solver.SetTimeLimit(10000)
-    status = solver.Solve()
+    with profiling.marker("Solver", f"solve {solver.NumVariables()} variables"):
+        status = solver.Solve()
 
     if status == pywraplp.Solver.INFEASIBLE:
         logger.warning("Optimization problem is infeasible")
@@ -237,14 +249,15 @@ def reduce_configs(
         return pickle.loads(failing_together[key])
 
     solver = pywraplp.Solver(
-        "select_configs", pywraplp.Solver.CBC_MIXED_INTEGER_PROGRAMMING
+        "select_configs", pywraplp.Solver.SCIP_MIXED_INTEGER_PROGRAMMING
     )
 
     task_vars = {task: solver.BoolVar(task) for task in tasks}
 
-    equivalence_sets = _generate_equivalence_sets(
-        tasks, min_redundancy_confidence, load_failing_together, assume_redundant
-    )
+    with profiling.marker("Solver", f"equivalence sets of {len(tasks)} tasks"):
+        equivalence_sets = _generate_equivalence_sets(
+            tasks, min_redundancy_confidence, load_failing_together, assume_redundant
+        )
 
     # Create constraints to ensure at least one task from each set of equivalent
     # sets is selected.
@@ -296,7 +309,7 @@ def select_configs(
     groups = [group for group in all_groups if group not in high_confidence_groups]
 
     solver = pywraplp.Solver(
-        "select_configs", pywraplp.Solver.CBC_MIXED_INTEGER_PROGRAMMING
+        "select_configs", pywraplp.Solver.SCIP_MIXED_INTEGER_PROGRAMMING
     )
 
     config_vars = {config: solver.BoolVar(config) for config in all_configs}
@@ -509,7 +522,7 @@ def merge_tied_bands(
     merged_thresholds: list[float] = []
     merged_rates: list[float] = []
     merged_weights: list[float] = []
-    for i, (threshold, rate) in enumerate(zip(thresholds, rates)):
+    for i, (threshold, rate) in enumerate(zip(thresholds, rates, strict=False)):
         weight = counts[i + 1] - counts[i]
         if merged_thresholds and merged_thresholds[-1] == threshold:
             merged_rates[-1] = (
@@ -922,6 +935,7 @@ class TestSelectModel(Model):
             if runnable_confidence >= confidence
         }
 
+    @profiling.marker("Model", "calibrate the risks of the manifests")
     def calibrated_probabilities(
         self, confidences: Mapping[str, float]
     ) -> dict[str, float]:
@@ -935,7 +949,11 @@ class TestSelectModel(Model):
         thresholds, rates = calibration
         return {
             name: next(
-                (rate for t, rate in zip(thresholds, rates) if confidence >= t),
+                (
+                    rate
+                    for t, rate in zip(thresholds, rates, strict=False)
+                    if confidence >= t
+                ),
                 rates[-1],
             )
             for name, confidence in confidences.items()
@@ -1042,31 +1060,34 @@ class TestSelectModel(Model):
         push_num: int | None = None,
     ) -> dict[str, float]:
         """Confidence (rounded down to two decimals) that each runnable fails on the commits."""
-        commit_data = commit_features.merge_commits(commits)
+        with profiling.marker("Model", f"{self.granularity}: merge commits"):
+            commit_data = commit_features.merge_commits(commits)
 
-        past_failures_data = test_scheduling.PastFailures(self.granularity, True)
+        with profiling.marker("Model", f"{self.granularity}: open past failures"):
+            past_failures_data = test_scheduling.PastFailures(self.granularity, True)
 
         if push_num is None:
             push_num = past_failures_data.push_num + 1
 
         commit_tests = []
-        for data in test_scheduling.generate_data(
-            self.granularity,
-            past_failures_data,
-            commit_data,
-            push_num,
-            past_failures_data.all_runnables,
-            tuple(),
-            tuple(),
-        ):
-            commit_test = commit_data.copy()
-            commit_test["test_job"] = data
-            commit_tests.append(commit_test)
+        with profiling.marker("Model", f"{self.granularity}: generate test data"):
+            for data in test_scheduling.generate_data(
+                self.granularity,
+                past_failures_data,
+                commit_data,
+                push_num,
+                past_failures_data.all_runnables,
+                tuple(),
+                tuple(),
+            ):
+                commit_test = commit_data.copy()
+                commit_test["test_job"] = data
+                commit_tests.append(commit_test)
 
         probs = self.classify(commit_tests, probabilities=True)
         return {
             commit_test["test_job"]["name"]: math.floor(prob * 100) / 100
-            for commit_test, prob in zip(commit_tests, probs[:, 1])
+            for commit_test, prob in zip(commit_tests, probs[:, 1], strict=True)
         }
 
     def evaluation(self) -> None:
@@ -1112,10 +1133,7 @@ class TestSelectModel(Model):
                 _push_runnables,
                 possible_regressions,
                 likely_regressions,
-            ) in tqdm(push_data_iter(), total=push_data_count):
-                if revisions[0] not in test_pushes:
-                    continue
-
+            ) in tqdm(push_data_iter(test_pushes.keys()), total=len(test_pushes)):
                 test_pushes[revisions[0]]["config_group_failures"] = (
                     possible_regressions + likely_regressions
                 )
@@ -1244,7 +1262,9 @@ class TestSelectModel(Model):
                     "Calibration (runnables per push: confidence threshold -> failure rate): %s",
                     ", ".join(
                         f"{c:g}: {t:.2f} -> {r:.4f}"
-                        for c, t, r in zip(CALIBRATION_COUNTS, band_thresholds, rates)
+                        for c, t, r in zip(
+                            CALIBRATION_COUNTS, band_thresholds, rates, strict=False
+                        )
                     )
                     + f", below: {rates[-1]:.4f}",
                 )

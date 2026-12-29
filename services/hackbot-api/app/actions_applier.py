@@ -17,6 +17,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from hackbot_client import HackbotClient
+from phabricator_client import PhabricatorClient
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -32,6 +33,10 @@ from app.action_handlers.github_handler import (
     merge_review,
     plan_review_groups,
     review_member_result,
+)
+from app.action_handlers.phabricator_handler import (
+    merge_revision_edits,
+    plan_revision_edits,
 )
 from app.agents import AGENT_REGISTRY, AgentSpec
 from app.database.models import Run, RunAction
@@ -56,6 +61,12 @@ _COALESCERS = (
         "github.add_inline_comments",
         merge_review,
         review_member_result,
+    ),
+    (
+        plan_revision_edits,
+        "phabricator.edit_revision",
+        merge_revision_edits,
+        _shared_result,
     ),
 )
 
@@ -184,12 +195,31 @@ async def ensure_action_rows(
     return rows
 
 
+def _comment_row_id(member_rows: list[RunAction]) -> int:
+    """The row whose comment a merged PUT posts, which the front matter names.
+
+    The group's `add_comment` if it has one, else the last update with a
+    comment in its `changes` (later changes win). With no comment, nothing
+    reads the ID, so the last row's will do. That includes a GitHub review,
+    which has no front matter.
+    """
+    for member in member_rows:
+        if member.type == "bugzilla.add_comment":
+            return member.id
+    for member in reversed(member_rows):
+        if "comment" in (member.params.get("changes") or {}):
+            return member.id
+    return member_rows[-1].id
+
+
 async def _dispatch(
     run: Run,
     action_type: str,
     params: dict,
     attachments: list[dict],
     hackbot_client: HackbotClient,
+    phabricator_client: PhabricatorClient,
+    action_id: int,
 ) -> ActionResult:
     """Run one handler call, converting failures into a failed `ActionResult`.
 
@@ -210,6 +240,8 @@ async def _dispatch(
         attachments=attachments,
         agent=run.agent,
         hackbot_client=hackbot_client,
+        phabricator_client=phabricator_client,
+        action_id=action_id,
         # TODO: use ["agent_version"] once no runs from before #7337 have
         # pending actions.
         agent_version=run.summary.get("agent_version"),
@@ -273,6 +305,7 @@ async def _apply_pending_rows(
     run: Run,
     rows: list[tuple[RunAction, list[dict]]],
     hackbot_client: HackbotClient,
+    phabricator_client: PhabricatorClient,
 ) -> None:
     """Apply every not-yet-`applied` row in `rows`, committing per action.
 
@@ -334,14 +367,26 @@ async def _apply_pending_rows(
                 for member in member_rows
             ]
             outcome = await _dispatch(
-                run, action_type, merge(entries), [], hackbot_client
+                run,
+                action_type,
+                merge(entries),
+                [],
+                hackbot_client,
+                phabricator_client,
+                _comment_row_id(member_rows),
             )
         else:
             member_rows = [row]
             member_result = _shared_result
             params = resolve_placeholders(row.params, results_by_ref)
             outcome = await _dispatch(
-                run, row.type, params, attachments, hackbot_client
+                run,
+                row.type,
+                params,
+                attachments,
+                hackbot_client,
+                phabricator_client,
+                row.id,
             )
 
         # Only stamp applied_at on a real success, so a failed row isn't
@@ -364,7 +409,10 @@ async def _apply_pending_rows(
 
 
 async def on_run_completed(
-    db: AsyncSession, run: Run, hackbot_client: HackbotClient
+    db: AsyncSession,
+    run: Run,
+    hackbot_client: HackbotClient,
+    phabricator_client: PhabricatorClient,
 ) -> None:
     """Record a completed run's actions and auto-apply each eligible action.
 
@@ -399,7 +447,7 @@ async def on_run_completed(
             to_apply.append((action, attachments))
 
     if to_apply:
-        await _apply_pending_rows(db, run, to_apply, hackbot_client)
+        await _apply_pending_rows(db, run, to_apply, hackbot_client, phabricator_client)
 
     held_count = len(rows) - len(to_apply)
     if held_count:
@@ -413,7 +461,10 @@ async def on_run_completed(
 
 
 async def apply_all_pending(
-    db: AsyncSession, run: Run, hackbot_client: HackbotClient
+    db: AsyncSession,
+    run: Run,
+    hackbot_client: HackbotClient,
+    phabricator_client: PhabricatorClient,
 ) -> None:
     """Apply all of a run's not-yet-`applied` actions on demand (manual).
 
@@ -422,4 +473,4 @@ async def apply_all_pending(
     """
     rows = await ensure_action_rows(db, run)
     await db.commit()
-    await _apply_pending_rows(db, run, rows, hackbot_client)
+    await _apply_pending_rows(db, run, rows, hackbot_client, phabricator_client)

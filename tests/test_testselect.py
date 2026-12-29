@@ -33,59 +33,59 @@ def failing_together_config_group() -> Iterator[LMDBDict]:
 
 
 def test_reduce1(failing_together: LMDBDict) -> None:
-    failing_together[b"test-linux1804-64/debug"] = pickle.dumps(
+    failing_together[b"test-linux2404-64/debug"] = pickle.dumps(
         {
             "test-windows10/debug": (0.1, 1.0),
             "test-windows10/opt": (0.1, 1.0),
-            "test-linux1804-64/opt": (0.1, 1.0),
+            "test-linux2404-64/opt": (0.1, 1.0),
         }
     )
-    failing_together[b"test-linux1804-64/opt"] = pickle.dumps(
+    failing_together[b"test-linux2404-64/opt"] = pickle.dumps(
         {
             "test-windows10/opt": (0.1, 0.91),
         }
     )
-    failing_together[b"test-linux1804-64-asan/debug"] = pickle.dumps(
+    failing_together[b"test-linux2404-64-asan/debug"] = pickle.dumps(
         {
-            "test-linux1804-64/debug": (0.1, 1.0),
+            "test-linux2404-64/debug": (0.1, 1.0),
         }
     )
 
-    assert testselect.reduce_configs({"test-linux1804-64/debug"}, 1.0) == {
-        "test-linux1804-64/debug"
+    assert testselect.reduce_configs({"test-linux2404-64/debug"}, 1.0) == {
+        "test-linux2404-64/debug"
     }
     assert testselect.reduce_configs(
-        {"test-linux1804-64/debug", "test-windows10/debug"}, 1.0
-    ) == {"test-linux1804-64/debug"}
+        {"test-linux2404-64/debug", "test-windows10/debug"}, 1.0
+    ) == {"test-linux2404-64/debug"}
     assert testselect.reduce_configs(
-        {"test-linux1804-64/debug", "test-windows10/opt"}, 1.0
-    ) == {"test-linux1804-64/debug"}
+        {"test-linux2404-64/debug", "test-windows10/opt"}, 1.0
+    ) == {"test-linux2404-64/debug"}
     assert testselect.reduce_configs(
-        {"test-linux1804-64/opt", "test-windows10/opt"}, 1.0
+        {"test-linux2404-64/opt", "test-windows10/opt"}, 1.0
     ) == {
-        "test-linux1804-64/opt",
+        "test-linux2404-64/opt",
         "test-windows10/opt",
     }
     assert testselect.reduce_configs(
-        {"test-linux1804-64/opt", "test-windows10/opt"}, 0.9
-    ) == {"test-linux1804-64/opt"}
+        {"test-linux2404-64/opt", "test-windows10/opt"}, 0.9
+    ) == {"test-linux2404-64/opt"}
     assert testselect.reduce_configs(
-        {"test-linux1804-64/opt", "test-linux1804-64/debug"}, 1.0
-    ) == {"test-linux1804-64/opt"}
+        {"test-linux2404-64/opt", "test-linux2404-64/debug"}, 1.0
+    ) == {"test-linux2404-64/opt"}
     assert testselect.reduce_configs(
-        {"test-linux1804-64-asan/debug", "test-linux1804-64/debug"}, 1.0
-    ) == {"test-linux1804-64/debug"}
+        {"test-linux2404-64-asan/debug", "test-linux2404-64/debug"}, 1.0
+    ) == {"test-linux2404-64/debug"}
 
     # Test case where the second task is not present in the failing together stats of the first.
     assert testselect.reduce_configs(
-        {"test-linux1804-64-asan/debug", "test-windows10/opt"}, 1.0
-    ) == {"test-linux1804-64-asan/debug", "test-windows10/opt"}
+        {"test-linux2404-64-asan/debug", "test-windows10/opt"}, 1.0
+    ) == {"test-linux2404-64-asan/debug", "test-windows10/opt"}
 
     # Test case where a task is not present at all in the failing together DB.
     assert testselect.reduce_configs(
-        {"test-linux1804-64-qr/debug", "test-windows10/opt"}, 1.0
+        {"test-linux2404-64-qr/debug", "test-windows10/opt"}, 1.0
     ) == {
-        "test-linux1804-64-qr/debug",
+        "test-linux2404-64-qr/debug",
         "test-windows10/opt",
     }
 
@@ -196,7 +196,7 @@ def test_reduce4(failing_together: LMDBDict) -> None:
 
 
 def test_reduce5(failing_together: LMDBDict) -> None:
-    failing_together[b"linux1804-64/opt-a"] = pickle.dumps(
+    failing_together[b"linux2404-64/opt-a"] = pickle.dumps(
         {
             "windows10/opt-d": (0.1, 1.0),
         }
@@ -208,7 +208,7 @@ def test_reduce5(failing_together: LMDBDict) -> None:
     )
 
     result = testselect.reduce_configs(
-        {"linux1804-64/opt-a", "windows10/opt-c", "windows10/opt-d"}, 1.0
+        {"linux2404-64/opt-a", "windows10/opt-c", "windows10/opt-d"}, 1.0
     )
     assert result == {
         "windows10/opt-d",
@@ -617,7 +617,19 @@ def test_all(g: Graph) -> None:
     assert len(result) == len(g.components())
 
 
-def test_select_configs(failing_together_config_group: LMDBDict) -> None:
+def test_select_configs(
+    failing_together_config_group: LMDBDict, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fix the costs, so the test doesn't depend on the real cost table.
+    costs = {
+        "linux2404-64/opt": 2,
+        "linux2404-64/debug": 3,
+        "windows10/debug": 9,
+        "mac/debug": 13,
+        "linux2404-64-asan/debug": 15,
+    }
+    monkeypatch.setattr(testselect, "_get_cost", costs.__getitem__)
+
     past_failures_data = test_scheduling.PastFailures("group", False)
     past_failures_data.all_runnables = ["group1", "group2", "group3"]
     past_failures_data.close()
@@ -755,8 +767,17 @@ def test_select_configs(failing_together_config_group: LMDBDict) -> None:
         1.0,
     )
     assert len(result) == 2
-    assert set(result["group1"]) == {"linux2404-64/opt", "linux2404-64-asan/debug"}
-    assert set(result["group3"]) == {"windows10/debug", "linux2404-64/opt"}
+    # Both solutions have the same cost.
+    assert {group: set(configs) for group, configs in result.items()} in (
+        {
+            "group1": {"linux2404-64/opt", "linux2404-64-asan/debug"},
+            "group3": {"windows10/debug", "linux2404-64/opt"},
+        },
+        {
+            "group1": {"windows10/debug", "linux2404-64-asan/debug"},
+            "group3": {"windows10/debug", "linux2404-64-asan/debug"},
+        },
+    )
 
     result = testselect.select_configs(
         {"group2": 0.0, "group3": 0.0},
@@ -1131,7 +1152,13 @@ def test_train_end_to_end(monkeypatch, tmp_path, model_class, runnables) -> None
     monkeypatch.setattr(
         testselect.test_scheduling,
         "get_push_data",
-        lambda granularity: (lambda: iter(push_data), len(push_data), ()),
+        lambda granularity: (
+            lambda revs=None: (
+                push for push in push_data if revs is None or push[0][0] in revs
+            ),
+            len(push_data),
+            (),
+        ),
     )
 
     # The past failures DB, whose push number is used to find the past failures of each test push.

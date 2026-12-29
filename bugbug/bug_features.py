@@ -728,10 +728,16 @@ class BugExtractor(BaseEstimator, TransformerMixin):
         cleanup_functions,
         commit_data=False,
         merge_data=True,
+        raw_text=False,
     ):
         assert len(set(type(fe) for fe in feature_extractors)) == len(
             feature_extractors
         ), "Duplicate Feature Extractors"
+        # Features requiring fitting belong to the clf pipeline, which is only fitted
+        # on the training set (https://github.com/mozilla/ai-dev/issues/3818).
+        assert not any(hasattr(fe, "fit") for fe in feature_extractors), (
+            "Feature Extractors requiring fitting"
+        )
         self.feature_extractors = feature_extractors
 
         assert len(set(type(cf) for cf in cleanup_functions)) == len(
@@ -740,13 +746,18 @@ class BugExtractor(BaseEstimator, TransformerMixin):
         self.cleanup_functions = cleanup_functions
         self.commit_data = commit_data
         self.merge_data = merge_data
+        # Also output the title and first comment without cleanup (e.g. to embed
+        # them), the component and the creation time.
+        self.raw_text = raw_text
 
     def fit(self, x, y=None):
-        for feature in self.feature_extractors:
-            if hasattr(feature, "fit"):
-                feature.fit(x())
-
         return self
+
+    def __sklearn_tags__(self):
+        tags = super().__sklearn_tags__()
+        # The extraction pipelines are stateless, they are never fitted.
+        tags.requires_fit = False
+        return tags
 
     def transform(self, bugs):
         bugs_iter = iter(bugs())
@@ -792,12 +803,21 @@ class BugExtractor(BaseEstimator, TransformerMixin):
                 summary = cleanup_function(summary)
                 comments = [cleanup_function(comment) for comment in comments]
 
-            return {
+            result = {
                 "data": data,
                 "title": summary,
                 "first_comment": "" if len(comments) == 0 else comments[0],
                 "comments": " ".join(comments),
             }
+            if self.raw_text:
+                result["raw_title"] = bug["summary"]
+                result["raw_first_comment"] = (
+                    bug["comments"][0]["text"] if bug["comments"] else ""
+                )
+                result["component"] = bug["component"]
+                result["creation_time"] = bug["creation_time"]
+
+            return result
 
         return pd.DataFrame(apply_transform(bug) for bug in bugs_iter)
 
@@ -808,6 +828,9 @@ class IsPerformanceBug(SingleBugFeature):
     name = "Is Performance Bug"
     type_name = "performance"
     keyword_prefixes = ("perf", "topperf", "main-thread-io")
+    # Perf sheriffs add perf-alert to the bugs whose patches caused a perf
+    # alert, which are usually not about performance.
+    ignored_keywords = ("perf-alert",)
     whiteboard_prefixes = (
         "[fxperf",
         "[fxperfsize",
@@ -815,6 +838,17 @@ class IsPerformanceBug(SingleBugFeature):
         "[pdfjs-c-performance",
         "[pdfjs-performance",
         "[sp3",
+    )
+    # Components for performance problems (not for performance tooling).
+    components = (
+        "Core::Performance: Automated Findings",
+        "Core::Performance: General",
+        "Core::Performance: Memory",
+        "Core::Performance: Navigation",
+        "Core::Performance: Responsiveness",
+        "Core::Performance: Startup",
+        "Firefox::Performance",
+        "Firefox for Android::Performance",
     )
 
     def __call__(
@@ -825,10 +859,13 @@ class IsPerformanceBug(SingleBugFeature):
         if bug.get("cf_performance_impact") in ("low", "medium", "high"):
             return True
 
+        if f"{bug.get('product')}::{bug.get('component')}" in self.components:
+            return True
+
         if any(
-            keyword.startswith(prefix)
+            keyword.startswith(self.keyword_prefixes)
             for keyword in bug["keywords"]
-            for prefix in self.keyword_prefixes
+            if keyword not in self.ignored_keywords
         ):
             return True
 
@@ -849,24 +886,31 @@ class IsMemoryBug(SingleBugFeature):
         bug: bugzilla.BugDict,
         bug_map: dict[int, bugzilla.BugDict] | None = None,
     ) -> bool:
-        if bug_map is not None:
-            for bug_id in bug["blocks"]:
-                if bug_id not in bug_map:
-                    continue
+        return is_memory_bug(bug, bug_map)
 
-                alias = bug_map[bug_id]["alias"]
-                if alias and alias.startswith("memshrink"):
-                    return True
 
-        if any(
-            keyword.startswith(prefix)
-            for keyword in bug["keywords"]
-            for prefix in self.keyword_prefixes
-        ):
-            return True
+def is_memory_bug(
+    bug: bugzilla.BugDict, bug_map: dict[int, bugzilla.BugDict] | None = None
+) -> bool:
+    """Determine if the bug is related to memory based on given bug data."""
+    if bug_map is not None:
+        for bug_id in bug["blocks"]:
+            if bug_id not in bug_map:
+                continue
 
-        bug_whiteboard = bug["whiteboard"].lower()
-        return any(prefix in bug_whiteboard for prefix in self.whiteboard_prefixes)
+            alias = bug_map[bug_id]["alias"]
+            if alias and alias.startswith("memshrink"):
+                return True
+
+    if any(
+        keyword.startswith(prefix)
+        for keyword in bug["keywords"]
+        for prefix in IsMemoryBug.keyword_prefixes
+    ):
+        return True
+
+    bug_whiteboard = bug["whiteboard"].lower()
+    return any(prefix in bug_whiteboard for prefix in IsMemoryBug.whiteboard_prefixes)
 
 
 class IsPowerBug(SingleBugFeature):

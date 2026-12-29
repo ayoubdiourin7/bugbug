@@ -3,9 +3,13 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this file,
 # You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import collections
 import contextlib
+import itertools
 import json
 import math
+import pickle
+import random
 from datetime import datetime
 from typing import Any, Iterator
 
@@ -174,7 +178,7 @@ def test_touched_together(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(repository, "get_commits", mock_get_commits)
 
-    update_touched_together_gen = test_scheduling.update_touched_together()
+    update_touched_together_gen = test_scheduling.update_touched_together(())
     next(update_touched_together_gen)
 
     update_touched_together_gen.send(Revision("commit2"))
@@ -293,7 +297,7 @@ def test_touched_together_restart(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(repository, "get_commits", mock_get_commits)
 
-    update_touched_together_gen = test_scheduling.update_touched_together()
+    update_touched_together_gen = test_scheduling.update_touched_together(())
     next(update_touched_together_gen)
 
     update_touched_together_gen.send(Revision("commit2"))
@@ -321,7 +325,7 @@ def test_touched_together_restart(monkeypatch: MonkeyPatch) -> None:
     assert test_scheduling.get_touched_together("dom", "layout/tests") == 1
     test_scheduling.close_touched_together_db()
 
-    update_touched_together_gen = test_scheduling.update_touched_together()
+    update_touched_together_gen = test_scheduling.update_touched_together(())
     next(update_touched_together_gen)
 
     update_touched_together_gen.send(Revision("commit4"))
@@ -372,7 +376,7 @@ def test_touched_together_recent(monkeypatch: MonkeyPatch) -> None:
         )
 
     def run(*end_revisions: str) -> None:
-        gen = test_scheduling.update_touched_together()
+        gen = test_scheduling.update_touched_together(())
         next(gen)
         for end_revision in end_revisions:
             gen.send(Revision(end_revision))
@@ -497,7 +501,7 @@ def test_touched_together_not_in_order(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(repository, "get_commits", mock_get_commits)
 
-    update_touched_together_gen = test_scheduling.update_touched_together()
+    update_touched_together_gen = test_scheduling.update_touched_together(())
     next(update_touched_together_gen)
 
     update_touched_together_gen.send(Revision("commit2"))
@@ -611,7 +615,7 @@ def test_touched_together_with_backout(monkeypatch: MonkeyPatch) -> None:
 
     monkeypatch.setattr(repository, "get_commits", mock_get_commits)
 
-    update_touched_together_gen = test_scheduling.update_touched_together()
+    update_touched_together_gen = test_scheduling.update_touched_together(())
     next(update_touched_together_gen)
 
     update_touched_together_gen.send(Revision("commitbackedout"))
@@ -1245,6 +1249,17 @@ def test_filter_runnables_ignores_jstests() -> None:
     ) == (config_groups[1],)
 
 
+def test_filter_runnables_labels() -> None:
+    tasks = (
+        Task("test-linux1804-64/opt-gtest-1proc"),
+        Task("build-linux64/opt"),
+        Task("ui-test-apk-fenix-arm-debug"),
+        Task("source-test-mozlint-eslint"),
+        Task("test-linux1804-64-shippable/opt-talos-tp5o"),
+    )
+    assert test_scheduling.filter_runnables(tasks, set(tasks), "label") == tasks[:3]
+
+
 def test_get_runnable_dirs() -> None:
     assert test_scheduling.get_runnable_dirs("dom/base/test/mochitest.toml") == (
         "dom/base/test",
@@ -1330,6 +1345,10 @@ class _Finder:
                 yield rev
             finally:
                 hg.update(rev=b"tip")
+
+    def gradle_paths(self) -> list[str]:
+        with self._rev() as rev:
+            return test_scheduling.find_gradle_paths(self.repo_dir, rev)
 
     def manifests(self, paths: list[str]) -> set[str]:
         with self._rev() as rev:
@@ -1666,6 +1685,24 @@ def test_approximate_tasks_for_paths() -> None:
     assert approximate(["testing/runcppunittests.py"]) == {
         "test-linux2404-64/opt-cppunit-1proc"
     }
+
+
+def test_find_gradle_paths(tmp_path) -> None:
+    find = _Finder(tmp_path)
+    (tmp_path / "mobile" / "android" / "feature").mkdir(parents=True)
+    (tmp_path / "mobile" / "android" / "feature" / "build.gradle").write_text(
+        'def extension = "${gradle.mozconfig.topsrcdir}/browser/extensions/webcompat"\n'
+    )
+    (tmp_path / "mobile" / "android" / "settings.gradle.kts").write_text(
+        'include("${topsrcdir}/mobile/android/geckoview")\n'
+    )
+    # Not an Android Gradle file.
+    (tmp_path / "third_party").mkdir()
+    (tmp_path / "third_party" / "build.gradle").write_text(
+        'srcDir "${topsrcdir}/third_party/other"\n'
+    )
+
+    assert find.gradle_paths() == ["browser/extensions/webcompat"]
 
 
 def test_find_tasks_for_paths(tmp_path) -> None:
@@ -2056,3 +2093,74 @@ def test_get_full_graph_tasks() -> None:
         )
         == {}
     )
+
+
+@pytest.mark.parametrize("granularity", ["label", "config_group"])
+def test_generate_failing_together_probabilities(
+    monkeypatch: MonkeyPatch, granularity: str
+) -> None:
+    # Count a few pushes at a time, to also test adding up the chunks.
+    monkeypatch.setattr(test_scheduling, "FAILING_TOGETHER_CHUNK_SIZE", 3)
+
+    rng = random.Random(0)
+    configs = [f"test-linux1804-64/opt-{i}" for i in range(4)]
+    if granularity == "label":
+        runnables: list[Any] = configs
+    else:
+        runnables = [(config, group) for config in configs for group in ("a", "b")]
+
+    push_data: list[Any] = []
+    for i in range(10):
+        tasks = tuple(rng.sample(runnables, rng.randint(1, len(runnables))))
+        failures = tuple(rng.sample(tasks, rng.randint(0, min(2, len(tasks)))))
+        push_data.append(([f"rev{i}"], None, tasks, failures, ()))
+    # Pushes with no runnables, filling a whole chunk and a final partial chunk.
+    for i in range(10, 16):
+        push_data.append(([f"rev{i}"], None, (), (), ()))
+
+    # Count the couples one by one, to compare with the counts from the matrices.
+    runs: collections.Counter = collections.Counter()
+    both_failures: collections.Counter = collections.Counter()
+    single_failures: collections.Counter = collections.Counter()
+    for _, _, tasks, failures, _ in push_data:
+        for task1, task2 in itertools.combinations(sorted(tasks), 2):
+            if granularity == "config_group" and task1[1] != task2[1]:
+                continue
+            runs[(task1, task2)] += 1
+            failed = (task1 in failures) + (task2 in failures)
+            if failed == 2:
+                both_failures[(task1, task2)] += 1
+            elif failed == 1:
+                single_failures[(task1, task2)] += 1
+
+    test_scheduling.generate_failing_together_probabilities(
+        granularity, iter(push_data), len(push_data)
+    )
+
+    failing_together = test_scheduling.get_failing_together_db(granularity, True)
+    assert runs
+    for (task1, task2), run_count in runs.items():
+        if granularity == "config_group":
+            key, first, second = task1[1], task1[0], task2[0]
+        else:
+            key, first, second = task1, None, task2
+        if granularity == "label" and both_failures[(task1, task2)] / run_count < (
+            1 / 700
+        ):
+            continue
+
+        value = pickle.loads(failing_together[key.encode("utf-8")])
+        if first is not None:
+            value = value[first]
+        support, confidence = value[second]
+
+        assert support == both_failures[(task1, task2)] / run_count
+        if both_failures[(task1, task2)] != 0:
+            assert confidence == both_failures[(task1, task2)] / (
+                both_failures[(task1, task2)] + single_failures[(task1, task2)]
+            )
+        elif single_failures[(task1, task2)] == 0 and granularity == "config_group":
+            assert confidence == 1.0
+        else:
+            assert confidence == 0.0
+    test_scheduling.close_failing_together_db(granularity)
