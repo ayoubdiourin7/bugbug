@@ -31,7 +31,9 @@ def test_run_id_env_overrides_default(monkeypatch):
 
 def _ctx(tmp_path, run_id="local-test"):
     # No results_policy_url -> uploader is None -> local artifacts path.
-    return HackbotContext(run_id=run_id, artifacts_dir=tmp_path / "artifacts")
+    ctx = HackbotContext(run_id=run_id, artifacts_dir=tmp_path / "artifacts")
+    ctx._config = config.HackbotConfig(deploy=config.DeployConfig(runner=[]))
+    return ctx
 
 
 def test_summary_written_locally_without_uploader(tmp_path):
@@ -64,6 +66,25 @@ def test_summary_written_for_exception(tmp_path):
     )
     assert summary["status"] == "error"
     assert "boom" in summary["error"]
+
+
+def test_run_fails_when_publishing_changes_raises(tmp_path, monkeypatch):
+    ctx = _ctx(tmp_path)
+
+    def _raise(self):
+        raise RuntimeError("git status failed")
+
+    monkeypatch.setattr(HackbotContext, "publish_changes", _raise)
+
+    code = _finish(ctx, HackbotAgentResult(num_turns=1))
+
+    assert code == 1
+    summary = json.loads(
+        (tmp_path / "artifacts" / "local-test" / "summary.json").read_text()
+    )
+    assert summary["status"] == "error"
+    assert "git status failed" in summary["error"]
+    assert summary["findings"] == {"num_turns": 1, "total_cost_usd": None}
 
 
 def test_removed_action_is_absent_from_summary(tmp_path):
@@ -194,7 +215,7 @@ def test_config_discovered_above_entrypoint_module(tmp_path, monkeypatch):
     assert _discover_config_path(main) == agent_root / "hackbot.toml"
 
 
-def test_no_config_discovered_yields_empty(tmp_path, monkeypatch):
+def test_no_config_discovered_raises(tmp_path, monkeypatch):
     pkg = tmp_path / "barepkg"
     pkg.mkdir()
     (pkg / "__init__.py").write_text("")
@@ -205,16 +226,17 @@ def test_no_config_discovered_yields_empty(tmp_path, monkeypatch):
     from barepkg.agent import main  # type: ignore
 
     assert _discover_config_path(main) is None
-    cfg = _resolve_config(main, None)
-    assert cfg.source is None and cfg.firefox is None
+
+    with pytest.raises(FileNotFoundError, match=r"hackbot\.toml"):
+        _resolve_config(main, None)
 
 
 def _run_env(tmp_path, monkeypatch):
-    # Make run_async write into tmp and discover no hackbot.toml.
     monkeypatch.setenv("ARTIFACTS_DIR", str(tmp_path))
     monkeypatch.setenv("RUN_ID", "t")
     monkeypatch.delenv("RESULTS_POLICY_URL", raising=False)
-    monkeypatch.chdir(tmp_path)  # no hackbot.toml here
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "hackbot.toml").write_text('[[deploy.runner]]\nname = "default"\n')
 
 
 def test_run_async_exits_zero_and_writes_summary(tmp_path, monkeypatch):

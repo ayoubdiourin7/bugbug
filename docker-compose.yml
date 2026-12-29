@@ -7,7 +7,6 @@ include:
   - path: agents/autowebcompat-etp/compose.yml
   - path: agents/perf-triage/compose.yml
   - path: agents/autowebcompat-diagnosis/compose.yml
-  - path: agents/bug-fix/compose.yml
   - path: agents/build-repair/compose.yml
   - path: agents/test-repair/compose.yml
   - path: agents/test-repair-fix/compose.yml
@@ -42,9 +41,7 @@ services:
     build:
       context: .
       dockerfile: infra/bugbug/dockerfile.nn
-    # Still published under its old name, until the Docker Hub repository is
-    # renamed.
-    image: mozilla/bugbug-perf-commit-risk
+    image: mozilla/bugbug-nn
     volumes:
       - type: bind
         source: ./cache/
