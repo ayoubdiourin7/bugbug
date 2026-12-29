@@ -1,6 +1,7 @@
 """Tests for the agent registry and generic env serialization."""
 
 import json
+import re
 
 import pytest
 from app.agents import AGENT_REGISTRY, model_to_env
@@ -15,6 +16,12 @@ from app.schemas import (
     TestPlanGeneratorInputs as PlanGeneratorInputs,
 )
 from pydantic import ValidationError
+
+
+def test_agent_names_are_identifiers():
+    """BMO reads the agent name from a comment's front matter only if it is one."""
+    for name in AGENT_REGISTRY:
+        assert re.fullmatch(r"[A-Za-z0-9._-]+", name), name
 
 
 def test_model_to_env_uppercases_and_stringifies():
@@ -44,6 +51,18 @@ def test_bugzilla_needinfo_flag_id_selects_follow_up_mode():
     env = model_to_env(inputs)
     assert env["BUGZILLA_NEEDINFO_FLAG_ID"] == "2187233"
     assert env["COMMENT"] == inputs.comment
+
+
+def test_a_slack_thread_is_passed_as_the_comment():
+    inputs = BugFixInputs(
+        bug_id=1,
+        comment="U0ASKER: <@U0HACKBOT> fix bug 1",
+        slack_channel="C0TRIAGE",
+        slack_thread_ts="1700000000.000100",
+    )
+    env = model_to_env(inputs)
+    assert env["COMMENT"] == inputs.comment
+    assert env["SLACK_THREAD_TS"] == "1700000000.000100"
 
 
 def test_bugzilla_needinfo_requires_comment_context():
@@ -123,7 +142,31 @@ def test_test_plan_generator_env_serialization():
         "FEATURE_NAME": "Bookmarks and History",
         "FEATURE_DESCRIPTION": "Bookmarks and history controls in Firefox.",
         "TEST_SCOPE": "Bookmarks toolbar behavior.",
+        "CHANNEL": "nightly",
     }
+
+
+@pytest.mark.parametrize("channel", ["nightly", "beta", "release", "esr"])
+def test_test_plan_generator_passes_the_channel(channel):
+    env = model_to_env(
+        PlanGeneratorInputs(
+            feature_name="Sidebar",
+            feature_description="A new sidebar",
+            test_scope="Opening it",
+            channel=channel,
+        )
+    )
+    assert env["CHANNEL"] == channel
+
+
+def test_test_plan_generator_rejects_an_unknown_channel():
+    with pytest.raises(ValidationError):
+        PlanGeneratorInputs(
+            feature_name="Sidebar",
+            feature_description="A new sidebar",
+            test_scope="Opening it",
+            channel="aurora",
+        )
 
 
 def test_test_plan_generator_registry_uses_default_env_serializer():
@@ -209,9 +252,22 @@ def test_uplift_env_serialization():
     )
     assert env["BUG_ID"] == "1846789", "`bug_id` should map to its env var."
     assert json.loads(env["SOURCES"]) == [
-        {"kind": "git", "commit": "a" * 40},
+        {"kind": "git", "commit": "a" * 40, "revision_id": None},
         {"kind": "phabricator", "revision_id": 12345, "diff_id": 500},
     ], "`sources` should be JSON-encoded in order, since it travels as one env var."
+
+
+def test_uplift_git_source_revision_id_reaches_the_agent():
+    env = model_to_env(
+        UpliftInputs(
+            target_branch="beta",
+            sources=[{"kind": "git", "commit": "a" * 40, "revision_id": 4342}],
+        )
+    )
+
+    assert json.loads(env["SOURCES"]) == [
+        {"kind": "git", "commit": "a" * 40, "revision_id": 4342}
+    ], "A git source's revision ID should pass through to the agent."
 
 
 @pytest.mark.parametrize(

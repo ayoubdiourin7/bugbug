@@ -3,7 +3,13 @@ from enum import Enum
 from typing import Annotated, Any, Literal, Union
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 
 class RunStatus(str, Enum):
@@ -12,6 +18,83 @@ class RunStatus(str, Enum):
     succeeded = "succeeded"
     failed = "failed"
     timed_out = "timed_out"
+
+
+class Source(str, Enum):
+    """Where a run was triggered from."""
+
+    ui = "ui"
+    bugzilla = "bugzilla"
+    phabricator = "phabricator"
+    github = "github"
+    slack = "slack"
+    bugbot = "bugbot"
+
+
+class IdentityProvider(str, Enum):
+    """The service an account's identity belongs to."""
+
+    google = "google"
+    bugzilla = "bugzilla"
+    phabricator = "phabricator"
+    github = "github"
+    slack = "slack"
+
+
+class Identity(BaseModel):
+    """A person on an identity provider, as sent in the `Hackbot-Requester` header.
+
+    `id` is their stable ID there. The others are what the provider reports
+    about them, when the caller has it.
+    """
+
+    provider: IdentityProvider
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+    nick: str | None = None
+    name: str | None = None
+    email: str | None = None
+
+
+class FeedbackRating(str, Enum):
+    helpful = "helpful"
+    not_helpful = "not_helpful"
+
+
+class FeedbackRequest(BaseModel):
+    """A person's feedback on a run, or on one of its actions."""
+
+    run_id: UUID
+    action_id: int | None = None
+    identity: Identity
+
+
+class RatingRequest(FeedbackRequest):
+    rating: FeedbackRating
+
+
+class CommentRequest(FeedbackRequest):
+    text: (
+        Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)] | None
+    ) = None
+    categories: list[str] = []
+
+    @model_validator(mode="after")
+    def _require_text_or_categories(self) -> CommentRequest:
+        if not self.text and not self.categories:
+            raise ValueError("provide text or at least one category")
+        return self
+
+
+class AgentInputs(BaseModel):
+    """Run-level inputs shared by every agent."""
+
+    require_review: bool = False
+    # Where the run executes: one of the runners in the agent's [deploy] table
+    # (hackbot.toml). Every agent has "default"; the others, like "android",
+    # offer what it can't. Same rule as runner names there.
+    runner: str = Field(
+        default="default", pattern=r"^[a-z](-?[a-z0-9])*$", max_length=20
+    )
 
 
 class ArtifactRef(BaseModel):
@@ -23,6 +106,7 @@ class ArtifactRef(BaseModel):
 class RunSummary(BaseModel):
     status: str
     error: str | None = None
+    agent_version: str | None = None
     findings: dict[str, Any] = {}
     actions: list[dict[str, Any]] = []
 
@@ -67,6 +151,7 @@ class RunDoc(BaseModel):
     inputs: dict[str, Any]
     requested_by: str | None = None
     requested_via: str | None = None
+    source: Source | None = None
     dedupe_key: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -77,10 +162,25 @@ class RunDoc(BaseModel):
     error: str | None = None
 
 
+class BugRun(BaseModel):
+    run_id: UUID
+    agent: str
+    status: RunStatus
+    source: Source | None = None
+    origin_note: str
+    bug_id: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class BugRuns(BaseModel):
+    runs: list[BugRun]
+
+
 # --- Per-agent input schemas ---
 
 
-class BugFixInputs(BaseModel):
+class BugFixInputs(AgentInputs):
     bug_id: int
     # When following up on an existing Phabricator revision (e.g. triggered by a
     # webhook), the revision to update and the comment that mentioned Hackbot.
@@ -90,13 +190,17 @@ class BugFixInputs(BaseModel):
     # Set only by a Bugzilla flag.needinfo webhook. Its presence selects the
     # follow-up mode and lets the API clear that exact flag after the response.
     bugzilla_needinfo_flag_id: Annotated[int | None, Field(gt=0)] = None
+    # Set only by a Slack mention: the thread it was written in. The comment
+    # is then the mention and the messages of that thread.
+    slack_channel: str | None = None
+    slack_thread_ts: str | None = None
     model: str | None = None
     max_turns: int | None = None
     effort: str | None = None
 
     @model_validator(mode="after")
     def _validate_mode(self) -> BugFixInputs:
-        """Require exactly one coherent normal, Phabricator, or Bugzilla mode."""
+        """Require exactly one coherent normal, Phabricator, Bugzilla, or Slack mode."""
         if self.bugzilla_needinfo_flag_id is not None:
             if self.revision_id is not None:
                 raise ValueError(
@@ -109,12 +213,18 @@ class BugFixInputs(BaseModel):
         elif self.revision_id is not None:
             if not self.comment:
                 raise ValueError("comment is required when revision_id is set")
+        elif self.slack_thread_ts is not None:
+            if not self.comment:
+                raise ValueError("comment is required when slack_thread_ts is set")
         elif self.comment is not None:
-            raise ValueError("comment requires revision_id")
+            raise ValueError(
+                "comment requires revision_id, bugzilla_needinfo_flag_id or "
+                "slack_thread_ts"
+            )
         return self
 
 
-class AutowebcompatInputs(BaseModel):
+class AutowebcompatInputs(AgentInputs):
     """Inputs shared by the autowebcompat agents: a bug and Claude settings."""
 
     bug_data: str | None = None
@@ -138,6 +248,13 @@ class AutowebcompatDiagnosisInputs(AutowebcompatInputs):
     """Inputs for the autowebcompat-diagnosis agent."""
 
 
+class AutowebcompatEtpInputs(AutowebcompatInputs):
+    """Inputs for the autowebcompat-etp agent."""
+
+    # `retest` reruns an old bug with Firefox's ETP exceptions turned off.
+    mode: Literal["investigate", "retest"] = "investigate"
+
+
 class AutowebcompatInterventionInputs(AutowebcompatInputs):
     """Inputs for the autowebcompat-intervention agent."""
 
@@ -156,7 +273,7 @@ class AutowebcompatInterventionInputs(AutowebcompatInputs):
         return self
 
 
-class BuildRepairInputs(BaseModel):
+class BuildRepairInputs(AgentInputs):
     # Failing Taskcluster build tasks {task_name: task_id}; the agent resolves the
     # push commits from them. git_commit / bug_id are optional overrides.
     failure_tasks: dict[str, str]
@@ -167,7 +284,7 @@ class BuildRepairInputs(BaseModel):
     max_turns: int | None = None
 
 
-class TestRepairInputs(BaseModel):
+class TestRepairInputs(AgentInputs):
     # Failing Taskcluster test tasks {task_name: task_id}. The agent resolves the
     # push, the last-green revision and the candidate commit range itself from the
     # task id (the listener only filters which failures are worth investigating).
@@ -176,7 +293,7 @@ class TestRepairInputs(BaseModel):
     max_turns: int | None = None
 
 
-class TestRepairFixInputs(BaseModel):
+class TestRepairFixInputs(AgentInputs):
     # The test-repair run to continue from; the investigation, verdict and failure
     # logs come from its artifacts.
     parent_run_id: UUID
@@ -185,17 +302,45 @@ class TestRepairFixInputs(BaseModel):
     max_turns: int | None = None
 
 
-class FrontendTriageInputs(BaseModel):
+class FrontendTriageInputs(AgentInputs):
     bug_id: int
     model: str | None = None
     max_turns: int | None = None
     effort: str | None = None
 
 
-class TestPlanGeneratorInputs(BaseModel):
+class GeckoTriageInputs(AgentInputs):
+    bug_id: int
+    # The team the run triages for, `teams/<team>/` in the agent. Add a team here
+    # when the agent gains its directory. With none, the agent takes the team whose
+    # components include the bug's component. With no such team, the run uses the shared
+    # rules only, in the bug's own component, and never vouches for unattended apply.
+    team: Literal["media"] | None = None
+    model: str | None = None
+    max_turns: Annotated[int | None, Field(ge=1, le=200)] = None
+    max_budget_usd: Annotated[float | None, Field(gt=0, le=20)] = None
+    effort: str | None = None
+
+
+class PerfFixScoutInputs(AgentInputs):
+    bug_id: int
+    model: str | None = None
+    max_turns: int | None = None
+    effort: str | None = None
+
+
+class PerfTriageInputs(AgentInputs):
+    bug_id: int
+    model: str | None = None
+    max_turns: int | None = None
+    effort: str | None = None
+
+
+class TestPlanGeneratorInputs(AgentInputs):
     feature_name: str
     feature_description: str
     test_scope: str
+    channel: Literal["nightly", "beta", "release", "esr"] = "nightly"
     model: str | None = None
     max_turns: int | None = None
     effort: str | None = None
@@ -216,6 +361,13 @@ class GitUpliftSource(BaseModel):
     # Full git commit SHA the agent fetches and cherry-picks onto the branch.
     commit: str = Field(
         pattern=FULL_SHA_PATTERN, description="Full git commit SHA to cherry-pick."
+    )
+
+    # The Phabricator revision the commit landed from, so the agent can name it
+    # by its D-number rather than by its position in the stack.
+    revision_id: int | None = Field(
+        default=None,
+        description="Phabricator revision id (the D-number) the commit landed from.",
     )
 
 
@@ -246,7 +398,35 @@ UpliftSource = Annotated[
 ]
 
 
-class UpliftInputs(BaseModel):
+class DatasetEvalInputs(AgentInputs):
+    """Inputs for dataset-eval: one experiment over an eval dataset.
+
+    An input left unset takes the agent's default.
+    """
+
+    # Weave dataset ref, pinned by version (`name:digest`).
+    dataset: str
+    agent: Literal["prompt-executor"] = "prompt-executor"
+    harness: Literal[
+        "claude_code", "codex", "oh_my_pi", "opencode", "deepseek_harness"
+    ] = "claude_code"
+    model: str | None = None
+    effort: str | None = None
+    reps: Annotated[int, Field(ge=1)] = 1
+    # Row ids to run; all when empty.
+    tasks: list[str] = []
+    example_timeout_min: Annotated[int | None, Field(ge=1)] = None
+    judge_model: str | None = None
+    judge_effort: Literal["low", "medium", "high", "xhigh", "max"] | None = None
+    # Weave prompt ref with the judge's rubric.
+    judge_rubric: str
+    # Appended to the experiment's name, for what its configuration doesn't show.
+    label: Annotated[str | None, Field(max_length=64)] = None
+    # Where the evaluation and traces are logged.
+    weave_project: str | None = None
+
+
+class UpliftInputs(AgentInputs):
     """Inputs for the uplift conflict-resolution agent."""
 
     # The stable branch ref to uplift onto, e.g. `release`, `beta`, `esr128`.

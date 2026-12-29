@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import uuid
@@ -7,29 +8,43 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from fastapi.responses import Response
 from hackbot_client import HackbotClient
+from phabricator_client import PhabricatorClient
 from pydantic import BeforeValidator, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app import gcs, jobs, pubsub
+from app import batch, bugzilla_proxy_token, gcs, jobs, pubsub, registry
+from app.accounts import find_or_create_account, get_account_id
 from app.action_handlers.registry import PATCH_ACTION_TYPES
 from app.actions_applier import apply_all_pending
-from app.agents import AGENT_REGISTRY, AgentSpec, model_to_env
+from app.agents import (
+    AGENT_REGISTRY,
+    DEFAULT_RUNNER,
+    AgentSpec,
+    model_to_env,
+    runner_job_name,
+)
 from app.auth import require_api_key
 from app.config import settings
 from app.database.connection import get_db
-from app.database.models import Run, RunAction
+from app.database.models import Account, Run, RunAction
 from app.hackbot_client import get_hackbot_client
 from app.jobs import ExecutionStatus
+from app.phabricator_client import get_phabricator_client
 from app.schemas import (
     AgentDescriptor,
     ArtifactRef,
+    BugRun,
+    BugRuns,
+    Identity,
+    IdentityProvider,
     RunActionDoc,
     RunDoc,
     RunRef,
     RunStatus,
     RunSummary,
+    Source,
 )
 
 log = logging.getLogger(__name__)
@@ -105,11 +120,19 @@ async def create_run(
     payload: dict,
     db: Annotated[AsyncSession, Depends(get_db)],
     requested_via: Annotated[str | None, Depends(require_api_key)],
+    account_id: Annotated[int | None, Depends(get_account_id)],
     on_behalf_of: Annotated[
         UserEmail,
         Header(
             alias="X-On-Behalf-Of",
             description="Email of the user this run is requested for.",
+        ),
+    ] = None,
+    source: Annotated[
+        Source | None,
+        Header(
+            alias="Hackbot-Source",
+            description="Where the run was triggered from, e.g. `bugzilla`.",
         ),
     ] = None,
     dedupe_key: Annotated[
@@ -129,6 +152,39 @@ async def create_run(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    # Where the run goes, settled before the run is claimed, so a request that
+    # can't run leaves no failed run holding its dedupe key. The default runner
+    # is the agent's own Cloud Run Job; any other is looked up in the agent's
+    # deployment record. The lookups are network calls, so they come before any query
+    # here: no transaction is held across them.
+    job_name = runner_job_name(agent, inputs.runner)
+    input_env = (agent.build_env or model_to_env)(inputs)
+    batch_spec = None
+    if inputs.runner != DEFAULT_RUNNER:
+        deployed = await registry.deployed_runner(agent.name, inputs.runner)
+        if deployed is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{agent.name} has no runner {inputs.runner!r}",
+            )
+        if deployed["runtime"] == "cloud_batch":
+            batch_spec = await registry.batch_job_spec(agent.name, inputs.runner)
+            if batch_spec is None:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail=f"{agent.name}'s runner {inputs.runner!r} has no job spec yet",
+                )
+            try:
+                batch.check_env(input_env)
+            except batch.EnvTooLargeError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
+        elif deployed["runtime"] != "cloud_run_job":
+            raise HTTPException(
+                status_code=422,
+                detail=f"{agent.name}'s runner {inputs.runner!r} runs on "
+                f"{deployed['runtime']}, which this API can't start",
+            )
+
     parent = None
     if "parent_run_id" in inputs.model_fields_set:
         parent = await db.get(Run, inputs.parent_run_id)
@@ -143,8 +199,23 @@ async def create_run(
                 detail=f"Parent run {parent.run_id} has not succeeded",
             )
 
-    run_id = uuid.uuid4()
+    # TODO: Remove once the UI sends the Hackbot- headers. Until then, link
+    # the UI's email to a google account, as the migration did for past runs.
+    if account_id is None and on_behalf_of:
+        account_id = await find_or_create_account(
+            db,
+            Identity(
+                provider=IdentityProvider.google,
+                id=on_behalf_of,
+                nick=on_behalf_of.split("@")[0],
+                email=on_behalf_of,
+            ),
+        )
+        source = Source.ui
+
+    run_id = uuid.uuid7()
     results_prefix = gcs.run_prefix(str(run_id))
+    dumped_inputs = inputs.model_dump(mode="json")
 
     claim = (
         pg_insert(Run)
@@ -152,9 +223,12 @@ async def create_run(
             run_id=run_id,
             agent=agent.name,
             status=RunStatus.pending.value,
-            inputs=inputs.model_dump(mode="json"),
+            inputs=dumped_inputs,
+            bug_id=dumped_inputs.get("bug_id"),
             requested_by=on_behalf_of,
             requested_via=requested_via,
+            source=source,
+            account_id=account_id,
             dedupe_key=dedupe_key,
             results_prefix=results_prefix,
             artifacts=[],
@@ -190,7 +264,17 @@ async def create_run(
     await db.commit()
 
     try:
-        policy = await gcs.generate_results_policy(str(run_id))
+        if batch_spec is not None:
+            # The job may wait for its VM and image before its run time starts.
+            timeout = (
+                batch.run_seconds(batch_spec) + settings.batch_queue_allowance_seconds
+            )
+        else:
+            timeout = (
+                agent.execution_timeout_seconds
+                or settings.job_execution_timeout_seconds
+            )
+        policy = await gcs.generate_results_policy(str(run_id), timeout)
         env_overrides: dict[str, str] = {
             "RUN_ID": str(run_id),
             "RESULTS_BUCKET": settings.results_bucket,
@@ -198,10 +282,50 @@ async def create_run(
             "RESULTS_POLICY_URL": policy["url"],
             "RESULTS_POLICY_FIELDS": json.dumps(policy["fields"]),
             "SENTRY_DSN": settings.agents_sentry_dsn,
-            **(agent.build_env or model_to_env)(inputs),
+            "HACKBOT_RUNNER": inputs.runner,
+            **input_env,
             **(await _parent_artifacts_env(parent)),
         }
-        execution_name = await jobs.trigger_execution(agent.job_name, env_overrides)
+        # The broker's per-run environment, carrying this run's Bugzilla
+        # capability token when the agent has a registered scope. Built from
+        # the registry, not from `payload`, so the caller has no say in what
+        # the run may read. In a thread because signing is a blocking IAM call.
+        broker_env = await asyncio.to_thread(
+            bugzilla_proxy_token.broker_env_for,
+            run_id=str(run_id),
+            agent=agent.name,
+            scope=agent.bugzilla_scope,
+            inputs=inputs,
+            account_id=account_id,
+            timeout_seconds=timeout,
+        )
+        if batch_spec is not None:
+            if broker_env:
+                # Batch jobs do not deliver it to their broker yet. Refused
+                # rather than dropped, so the run does not quietly read with
+                # the broker's own key instead of its scope.
+                raise RuntimeError(
+                    f"{agent.name} has a Bugzilla scope, which Cloud Batch "
+                    "runs cannot carry yet"
+                )
+            images = await registry.deployed_images(agent.name)
+            if images is None:
+                raise RuntimeError(f"{agent.name} has no deployed images")
+            job = batch.build_job(
+                batch_spec,
+                images,
+                env_overrides,
+                labels={
+                    "run_id": str(run_id),
+                    "agent": agent.name,
+                    "runner": inputs.runner,
+                },
+            )
+            execution_name = await batch.submit(batch.job_id(str(run_id)), job)
+        else:
+            execution_name = await jobs.trigger_execution(
+                job_name, env_overrides, timeout, broker_env=broker_env
+            )
     except Exception as exc:
         log.exception("Failed to start execution for run %s", run_id)
         run.status = RunStatus.failed.value
@@ -270,6 +394,66 @@ async def list_runs(
     return [RunDoc.model_validate(r) for r in result.scalars()]
 
 
+_SOURCE_LABELS = {
+    Source.ui: "Hackbot UI",
+    Source.bugzilla: "Bugzilla",
+    Source.phabricator: "Phabricator",
+    Source.github: "GitHub",
+    Source.slack: "Slack",
+    Source.bugbot: "BugBot",
+}
+
+
+# TODO: drop once every trigger records its source and old runs are backfilled
+def _source_from_trigger(run: Run) -> Source | None:
+    dedupe_key = run.dedupe_key or ""
+    if run.inputs.get("bugzilla_needinfo_flag_id"):
+        return Source.bugzilla
+    if run.inputs.get("revision_id") and dedupe_key.startswith("phab-txn:"):
+        return Source.phabricator
+    if dedupe_key.startswith("frontend-triage-run:"):
+        return Source.slack
+    return None
+
+
+def _origin_note(run: Run, nickname: str | None) -> str:
+    source = run.source or _source_from_trigger(run)
+    if source is None:
+        return "-"
+    label = _SOURCE_LABELS.get(source, source.value)
+    if not nickname:
+        return label
+    return f"{label} by {nickname}"
+
+
+@router.get("/bugs/{bug_id}/runs")
+async def list_bug_runs(
+    bug_id: int, db: Annotated[AsyncSession, Depends(get_db)]
+) -> BugRuns:
+    stmt = (
+        select(Run, Account.nickname)
+        .outerjoin(Account, Account.id == Run.account_id)
+        .where(Run.bug_id == bug_id)
+        .order_by(Run.created_at.desc(), Run.run_id.desc())
+    )
+    result = await db.execute(stmt)
+    return BugRuns(
+        runs=[
+            BugRun(
+                run_id=run.run_id,
+                agent=run.agent,
+                status=run.status,
+                source=run.source,
+                origin_note=_origin_note(run, nickname),
+                bug_id=run.bug_id,
+                created_at=run.created_at,
+                updated_at=run.updated_at,
+            )
+            for run, nickname in result.all()
+        ]
+    )
+
+
 @router.get("/runs/{run_id}")
 async def get_run(
     run_id: uuid.UUID, db: Annotated[AsyncSession, Depends(get_db)]
@@ -332,6 +516,7 @@ async def apply_run_actions(
     run_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
     hackbot_client: Annotated[HackbotClient, Depends(get_hackbot_client)],
+    phabricator_client: Annotated[PhabricatorClient, Depends(get_phabricator_client)],
 ) -> list[RunActionDoc]:
     """Manually apply all of a run's pending actions (apply-all).
 
@@ -341,7 +526,7 @@ async def apply_run_actions(
     run = await db.get(Run, run_id)
     if run is None:
         raise HTTPException(status_code=404, detail="Run not found")
-    await apply_all_pending(db, run, hackbot_client)
+    await apply_all_pending(db, run, hackbot_client, phabricator_client)
     return await _list_actions(db, run_id)
 
 

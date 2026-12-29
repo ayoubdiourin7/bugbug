@@ -1,7 +1,7 @@
 """Small shared Bugzilla REST client.
 
 A minimal ``httpx``-based client for the handful of calls hackbot makes, in
-place of the mix of ``requests``, raw ``httpx`` and ``bugsy`` used today. It
+place of the mix of ``requests`` and raw ``httpx`` used today. It
 deliberately avoids ``libmozdata``'s bulk, futures-oriented client, which suits
 the bugbug data pipelines but not single-bug reads and writes from an event
 loop.
@@ -92,7 +92,13 @@ def _is_transient(exc: BaseException, *, is_read: bool) -> bool:
 
 
 class BugzillaClient:
-    def __init__(self, settings: BugzillaSettings | None = None) -> None:
+    def __init__(
+        self,
+        settings: BugzillaSettings | None = None,
+        *,
+        auth: httpx.Auth | None = None,
+    ) -> None:
+        """``auth`` is for a server that needs more than the API key, if any."""
         self._settings = settings or BugzillaSettings.from_env()
         headers = {
             "X-Bugzilla-API-Key": self._settings.api_key,
@@ -101,8 +107,9 @@ class BugzillaClient:
         if self._settings.edge_key:
             headers["Mozilla-Edge-Key"] = self._settings.edge_key
         self._http = httpx.AsyncClient(
-            base_url=f"{self.base_url}/rest/",
+            base_url=f"{self.api_url}/",
             headers=headers,
+            auth=auth,
             timeout=self._settings.timeout_seconds,
         )
         # One resource per section from the REST API docs.
@@ -126,11 +133,12 @@ class BugzillaClient:
         await self.close()
 
     @property
-    def base_url(self) -> str:
-        return self._settings.url.rstrip("/")
+    def api_url(self) -> str:
+        return self._settings.api_url.rstrip("/")
 
     def bug_url(self, bug_id: int) -> str:
-        return f"{self.base_url}/show_bug.cgi?id={bug_id}"
+        site = self._settings.site_url or self.api_url.removesuffix("/rest")
+        return f"{site.rstrip('/')}/show_bug.cgi?id={bug_id}"
 
     @retry(
         retry=_should_retry,
@@ -148,7 +156,7 @@ class BugzillaClient:
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Call a REST endpoint (relative to ``/rest/``) and return its JSON body.
+        """Call a REST endpoint (relative to ``api_url``) and return its JSON body.
 
         Rate limits and gateway errors are retried with exponential backoff.
         Reads are also retried on network errors; writes only when the

@@ -23,18 +23,19 @@ from agent_tools import firefox
 from agent_tools.claude_sdk import build_sdk_server
 from agent_tools.firefox import FirefoxContext
 from agent_tools.registry import ToolError
+from autowebcompat_tools.browser import FirefoxBrowsers
 from autowebcompat_tools.environment import Environment
 from autowebcompat_tools.inputs import AutoWebcompatInput, BugDataInput, BugIdInput
+from autowebcompat_tools.mcp_servers import NODE_MODULES, build_firefox_devtools_server
 from autowebcompat_tools.task import RunTracker, StructuredTask, TaskConfig
 from claude_agent_sdk import ClaudeAgentOptions, McpServerConfig
 from claude_agent_sdk.types import SystemPromptPreset
 from hackbot_runtime import ActionsRecorder
 from hackbot_runtime.actions import ACTIONS_SERVER_NAME
 from hackbot_runtime.actions.claude_sdk import actions_server_for, actions_to_tool_names
-from hackbot_runtime.actions.phabricator import PATCH_ACTION_TYPES
+from hackbot_runtime.actions.phabricator import PATCH_ACTION_TYPES, add_comment
 from pydantic import BaseModel
 
-from .browser import FirefoxBrowsers
 from .config import (
     BUGZILLA_READ_TOOLS,
     DEVTOOLS_TOOLS,
@@ -42,7 +43,6 @@ from .config import (
     FOLLOW_UP_ACTIONS,
     INTERVENTION_ACTIONS,
 )
-from .mcp_servers import build_firefox_devtools_server
 from .result import (
     InterventionPlanResult,
     InterventionResult,
@@ -54,11 +54,10 @@ logger = logging.getLogger("autowebcompat-intervention")
 HERE = Path(__file__).resolve().parent
 
 WORK_DIR = Path("/app/autowebcompat-intervention")
-NODE_MODULES = WORK_DIR / "node_modules"
 
 
 class PromptLibrary:
-    def __init__(self, base: Path = HERE / "prompts"):
+    def __init__(self, base: Path = HERE / "prompts") -> None:
         self.base = base
 
     @property
@@ -236,7 +235,7 @@ class InterventionPlan(StructuredTask[InterventionPlanResult]):
         run_tracker: RunTracker,
         input_data: AutoWebcompatInput,
         bugzilla_mcp_server: McpServerConfig,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker)
         self.input_data = input_data
         self.script_path = self.work_dir / "reproduction.mjs"
@@ -281,7 +280,7 @@ class Intervention(StructuredTask[InterventionResult]):
         action_tools: list[str],
         revision_id: int | None = None,
         comment: str | None = None,
-    ):
+    ) -> None:
         super().__init__(task_config, run_tracker)
         self.input_data = input_data
         self.bug_id = input_data.bug_id if isinstance(input_data, BugIdInput) else None
@@ -379,7 +378,7 @@ class Intervention(StructuredTask[InterventionResult]):
 
 
 class InterventionResults:
-    def __init__(self, plan_result: InterventionPlanResult | None):
+    def __init__(self, plan_result: InterventionPlanResult | None) -> None:
         self.plan_result = plan_result
         self.intervention_result: InterventionResult | None = None
         self.files_changed: list[str] = []
@@ -467,7 +466,7 @@ async def run_autowebcompat_intervention(
 
             firefox_browser = FirefoxBrowsers()
             repro_result = run_confirmation_script(
-                plan_result.script_path, firefox_browser.nightly, config.headless
+                plan_result.script_path, firefox_browser.nightly.path, config.headless
             )
             if not repro_result.reproduced:
                 result = results.into_result()
@@ -563,12 +562,10 @@ async def run_autowebcompat_intervention(
             }
 
             if revision_id is not None and patch_dropped:
-                actions_recorder.record(
-                    "phabricator.add_comment",
-                    {
-                        "revision_id": revision_id,
-                        "text": dropped_updates_explanation[failure_reason],
-                    },
+                await add_comment(
+                    actions_recorder,
+                    revision_id=revision_id,
+                    text=dropped_updates_explanation[failure_reason],
                     reasoning=f"The update was dropped: {failure_reason}.",
                 )
 
