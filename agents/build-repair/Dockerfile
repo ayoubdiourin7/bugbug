@@ -3,6 +3,7 @@ FROM python:3.14 AS builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+ENV UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
 
@@ -22,11 +23,11 @@ RUN --mount=type=cache,target=/root/.cache/uv \
 # only ships prebuilt Linux binaries for x86_64, and `cargo install` also works for an
 # arm64 developer build. A bookworm builder is safe against either python:3.14 base
 # (same glibc, or older building for newer); rustls means no OpenSSL to link.
-# Built from the evgenyrp fork until the User-Agent fix (Treeherder rejects requests
-# without one) is released upstream: https://github.com/padenot/treeherder-cli/pull/12
+# Built from the evgenyrp fork until the chunk-aware --suspects fix is released
+# upstream: https://github.com/padenot/treeherder-cli/pull/18
 FROM rust:1-slim-bookworm AS treeherder-cli
 ARG TREEHERDER_CLI_GIT=https://github.com/evgenyrp/treeherder-cli.git
-ARG TREEHERDER_CLI_REV=0095956a9db27306e2b5dc3b524870e893fd4a86
+ARG TREEHERDER_CLI_REV=d2e105d612c4422826af7dfff8d7f5392a9e4cb1
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/build/target \
@@ -47,6 +48,9 @@ FROM base AS agent
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ffmpeg \
+        # For `./mach try fuzzy` (the try_push tool), which otherwise prompts
+        # to download it and fails without a terminal to answer.
+        fzf \
     && rm -rf /var/lib/apt/lists/*
 
 # hackbot.toml lives at the agent root (not inside the package), so copy it into
@@ -56,6 +60,9 @@ COPY agents/build-repair/hackbot.toml /app/hackbot.toml
 RUN useradd --create-home --shell /bin/bash agent \
     && mkdir -p /workspace \
     && chown agent:agent /workspace
+
+RUN mkdir /builds \
+    && for f in gls-gapi.data sb-gapi.data mozilla-desktop-geoloc-api.key; do echo no-secret > /builds/$f; done
 
 # Not ~/.cargo/bin, where `mach bootstrap` installs the Rust toolchain at runtime:
 # that directory is rustup-managed and inside the agent's HOME, so a root-owned copy
@@ -87,6 +94,8 @@ CMD ["python", "-m", "hackbot_agents.build_repair.broker"]
 # prod `agent` target never pulls these deps, since this stage builds only when
 # targeted.
 FROM agent AS eval
+
+ENV UV_PYTHON_DOWNLOADS=never
 
 USER root
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/

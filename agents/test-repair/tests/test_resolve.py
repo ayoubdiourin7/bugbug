@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from hackbot_agents.test_repair import resolve
 from hackbot_agents.test_repair.resolve import FailingGroup
@@ -69,6 +71,41 @@ def test_resolve_range_keeps_the_head_push_when_widening_fails(monkeypatch):
     assert rng.span == 1
 
 
+def _push_lookups(monkeypatch, changesets):
+    def fake_get_json(url):
+        if "git2hg/firefox/gitB" in url:
+            return {"hg_hash": "hgB"}
+        assert "integration/autoland/json-pushes?changeset=hgB" in url
+        return {"pushes": {"500": {"changesets": [{"node": n} for n in changesets]}}}
+
+    monkeypatch.setattr(resolve, "_get_json", fake_get_json)
+
+
+def test_push_commits_lists_the_whole_push_newest_first(monkeypatch):
+    _push_lookups(monkeypatch, ["hgA", "hgB", "hgC"])
+    monkeypatch.setattr(resolve, "_hg_to_git", _hg2git)
+
+    assert resolve.push_commits("autoland", "gitB") == ["gitC", "gitB", "gitA"]
+
+
+def test_push_commits_is_the_commit_alone_when_a_changeset_has_no_git_hash(monkeypatch):
+    _push_lookups(monkeypatch, ["hgA", "hgB"])
+    monkeypatch.setattr(
+        resolve, "_hg_to_git", lambda rev: None if rev == "hgA" else _hg2git(rev)
+    )
+
+    assert resolve.push_commits("autoland", "gitB") == ["gitB"]
+
+
+def test_push_commits_is_the_commit_alone_when_the_push_is_not_found(monkeypatch):
+    def boom(url):
+        raise resolve.requests.exceptions.RequestException("down")
+
+    monkeypatch.setattr(resolve, "_get_json", boom)
+
+    assert resolve.push_commits("autoland", "gitB") == ["gitB"]
+
+
 def test_resolve_range_none_when_head_unresolvable(monkeypatch):
     monkeypatch.setattr(resolve, "_hg_to_git", lambda rev: None)
     assert resolve._resolve_range("autoland", "hgHEAD", 100) is None
@@ -90,6 +127,7 @@ def test_resolve_investigation_assembles_context(monkeypatch):
         "tags": {
             "project": "autoland",
             "test-suite": "mochitest-browser-chrome",
+            "tests_grouped": "1",
             "test-platform": "linux1804-64-qr/debug",
         },
         "payload": {"env": {"GECKO_HEAD_REV": "hghead"}},
@@ -155,6 +193,34 @@ def test_resolve_investigation_requires_revision(monkeypatch):
     monkeypatch.setattr(resolve, "_get_json", lambda url: {"tags": {}, "payload": {}})
     with pytest.raises(ValueError):
         resolve.resolve_investigation("TASK")
+
+
+def test_resolve_investigation_maps_a_github_checkout_to_hg(monkeypatch):
+    task = {
+        "tags": {"project": "autoland"},
+        "payload": {
+            "env": {
+                "GECKO_HEAD_REV": "githead",
+                "GECKO_HEAD_REPOSITORY": "https://github.com/mozilla-firefox/firefox",
+            }
+        },
+    }
+    monkeypatch.setattr(
+        resolve,
+        "_get_json",
+        lambda url: {"hg_hash": "hghead"} if "git2hg/firefox/githead" in url else task,
+    )
+    monkeypatch.setattr(resolve, "_failing_groups", lambda tid: [])
+    monkeypatch.setattr(resolve, "_known_intermittent_bugs", lambda *a: [])
+    ranges = []
+    monkeypatch.setattr(
+        resolve,
+        "_resolve_range",
+        lambda project, rev, n: ranges.append(rev) or resolve.CommitRange("githead", 1),
+    )
+
+    assert resolve.resolve_investigation("TASK").hg_revision == "hghead"
+    assert ranges == ["hghead"]
 
 
 def _suggestion(line, bugs, resolution="", keywords="intermittent-failure"):
@@ -233,3 +299,20 @@ def test_sheriff_classification_survives_a_treeherder_error(monkeypatch):
 
     monkeypatch.setattr(resolve, "_get_json", boom)
     assert resolve.sheriff_classification("autoland", "TASK") is None
+
+
+def test_an_investigation_survives_the_hand_off():
+    investigation = resolve.Investigation(
+        project="autoland",
+        hg_revision="hgrev",
+        harness="mochitest",
+        platform="linux1804-64/opt",
+        failing_groups=[FailingGroup("a/mochitest.toml", ["a/test_a.js"])],
+        commit_range=resolve.CommitRange(head="h" * 40, span=3),
+        label="test-linux1804-64/opt-mochitest-1",
+        known_intermittent_bugs=[42],
+    )
+    restored = resolve.Investigation.from_dict(
+        json.loads(json.dumps(investigation.to_dict()))
+    )
+    assert restored == investigation

@@ -1,11 +1,11 @@
 """Frontend triage tool -- a read-only Bugzilla triage + fix-planning agent.
 
 Orchestrates a Claude agent that triages user-facing Firefox bugs -- the desktop
-frontend, Firefox for Android, and the Windows installer and application updater --
-according to rulesets in the rules/ directory. The agent investigates the
-source repository READ-ONLY (no build, no source edits, no reproduction) and
-produces a root-cause analysis plus a proposed fix plan, which it records as a
-Bugzilla comment for a human (or a downstream execution agent) to act on.
+frontend and Firefox for Android -- according to rulesets in the rules/
+directory. The agent investigates the source repository READ-ONLY (no build, no
+source edits, no reproduction) and produces a root-cause analysis plus a
+proposed fix plan, which it records as a Bugzilla comment for a human (or a
+downstream execution agent) to act on.
 
 It reaches Bugzilla via an out-of-process MCP broker (HTTP transport) that holds
 the Bugzilla token -- the agent process itself never sees it.
@@ -14,6 +14,7 @@ the Bugzilla token -- the agent process itself never sees it.
 import json
 import re
 import sys
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -28,6 +29,7 @@ from claude_agent_sdk import (
     McpServerConfig,
     ResultMessage,
 )
+from claude_agent_sdk.types import SystemPromptFile
 from hackbot_runtime import ActionsRecorder, AgentError, HackbotAgentResult
 from hackbot_runtime.actions import ACTIONS_SERVER_NAME
 from hackbot_runtime.actions.claude_sdk import actions_server_for, actions_to_tool_names
@@ -75,7 +77,7 @@ _FEEDBACK_TAGS = (
 )
 
 # Repeats the `bugzilla_webhook.bot_login` default in hackbot-api, which this agent
-# does not import; docs/hackbot/triggers.md covers what the needinfo starts.
+# does not import; docs/hackbot/usage/starting-runs.md covers what the needinfo starts.
 _PATCH_REQUEST = (
     "Needinfo hackbot@mozilla.tld to have a patch generated for this bug, "
     "include any questions or directions as needed in your comment."
@@ -322,6 +324,19 @@ def load_system_prompt(
     )
 
 
+def write_system_prompt(prompt: str, directory: Path) -> SystemPromptFile:
+    """Write ``prompt`` into ``directory`` for the CLI to read with `--system-prompt-file`.
+
+    Passed inline, the prompt is a single argv string, and Linux refuses to exec anything
+    with one longer than 128 KiB (`MAX_ARG_STRLEN`). The prompt crosses that when it falls
+    back to every component's guidance, and the CLI then fails to start with `Argument
+    list too long`.
+    """
+    path = directory / "system.md"
+    path.write_text(prompt, encoding="utf-8")
+    return {"type": "file", "path": str(path)}
+
+
 def make_investigator() -> AgentDefinition:
     """Create a single generic, read-only investigator subagent definition."""
     return AgentDefinition(
@@ -365,8 +380,10 @@ triage agent pulled from it. Work only from what you can read on Bugzilla.
    the limit keeps twenty bugs from years ago and drops the recent one you are looking
    for. Request `dupe_of` explicitly -- it is not in the default field set. Leave
    `description` out here: you need it for one candidate, not twenty.
-2. **Widen at most three times** if nothing plausible comes back: drop the term, try your
-   second-best signal, keep the product and component scope. Then stop.
+2. **Widen at most three times** if nothing plausible comes back. First, search the whole
+   product with the same term: bugs are often filed in the wrong component, so a duplicate
+   can sit in a sibling one. Then drop the term within the component. Then try your
+   second-best signal across the product. Then stop.
 3. **Verify only your single best candidate.** Ask for `description` in `include_fields`
    -- it is the original report, the same text as comment 0, and it comes back from
    `get_bugs` in one call. Never fetch comment threads: the rest of a thread is discussion,
@@ -409,7 +426,7 @@ def make_duplicate_hunter() -> AgentDefinition:
     return AgentDefinition(
         description=(
             "Decides whether a bug duplicates one already filed in the same "
-            "component. Give it the bug id, its product and component, and the "
+            "product. Give it the bug id, its product and component, and the "
             "discriminating signal. Returns a VERDICT line."
         ),
         prompt=_DUPLICATE_HUNTER_PROMPT,
@@ -669,7 +686,9 @@ async def run_frontend_triage(
     system_prompt = load_system_prompt(rules_dir, instructions, components, known_docs)
 
     options = ClaudeAgentOptions(
-        system_prompt=system_prompt,
+        system_prompt=write_system_prompt(
+            system_prompt, Path(tempfile.mkdtemp(prefix="frontend-triage-"))
+        ),
         mcp_servers={
             "bugzilla": bugzilla_mcp_server,
             "searchfox": searchfox_server,

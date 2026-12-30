@@ -43,31 +43,47 @@ def _job_resource_name(job_name: str) -> str:
 _AGENT_CONTAINER_NAME = "agent"
 _BROKER_CONTAINER_NAME = "broker"
 
+# The only variables settable on the credentialed `broker` container. What
+# keeps a run's inputs out of it is that everything else targets `agent`, and
+# this allowlist is what keeps that true as new overrides get added.
+_BROKER_ENV_ALLOWLIST = frozenset({"BUGZILLA_PROXY_URL", "BUGZILLA_PROXY_TOKEN"})
+
+
+def _container_override(
+    name: str, env: dict[str, str]
+) -> run_v2.RunJobRequest.Overrides.ContainerOverride:
+    return run_v2.RunJobRequest.Overrides.ContainerOverride(
+        name=name,
+        env=[run_v2.EnvVar(name=k, value=v) for k, v in env.items()],
+    )
+
 
 def _trigger_sync(
     job_name: str,
     env_overrides: dict[str, str],
-    broker_env_overrides: dict[str, str],
+    timeout_seconds: int,
+    broker_env: dict[str, str] | None = None,
 ) -> str:
-    # Each agent's Job manifest declares two containers: `agent` (no tokens)
-    # and `broker` (holds tokens, Secret Manager-backed). Per-execution env
-    # overrides target each container by name, so the broker only ever gets
-    # its own overrides.
-    container_overrides = [
-        run_v2.RunJobRequest.Overrides.ContainerOverride(
-            name=_AGENT_CONTAINER_NAME,
-            env=[run_v2.EnvVar(name=k, value=v) for k, v in env_overrides.items()],
-        ),
-        run_v2.RunJobRequest.Overrides.ContainerOverride(
-            name=_BROKER_CONTAINER_NAME,
-            env=[
-                run_v2.EnvVar(name=k, value=v) for k, v in broker_env_overrides.items()
-            ],
-        ),
-    ]
+    # Each agent's Job declares two containers: `agent` (no tokens) and
+    # `broker` (holds tokens, configured at deploy time). Per-execution
+    # overrides target `agent` so the broker's Secret Manager-backed env is
+    # untouched. `broker_env` is the exception, carrying the run's capability
+    # token, and is allowlisted by name above.
+    broker_env = broker_env or {}
+    disallowed = set(broker_env) - _BROKER_ENV_ALLOWLIST
+    if disallowed:
+        raise ValueError(
+            f"refusing to set {sorted(disallowed)} on the broker container; "
+            f"only {sorted(_BROKER_ENV_ALLOWLIST)} may be overridden there"
+        )
+
+    containers = [_container_override(_AGENT_CONTAINER_NAME, env_overrides)]
+    if broker_env:
+        containers.append(_container_override(_BROKER_CONTAINER_NAME, broker_env))
+
     overrides = run_v2.RunJobRequest.Overrides(
-        container_overrides=container_overrides,
-        timeout={"seconds": settings.job_execution_timeout_seconds},
+        container_overrides=containers,
+        timeout={"seconds": timeout_seconds},
         task_count=1,
     )
     request = run_v2.RunJobRequest(
@@ -81,10 +97,11 @@ def _trigger_sync(
 async def trigger_execution(
     job_name: str,
     env_overrides: dict[str, str],
-    broker_env_overrides: dict[str, str],
+    timeout_seconds: int,
+    broker_env: dict[str, str] | None = None,
 ) -> str:
     return await asyncio.to_thread(
-        _trigger_sync, job_name, env_overrides, broker_env_overrides
+        _trigger_sync, job_name, env_overrides, timeout_seconds, broker_env
     )
 
 
@@ -110,4 +127,9 @@ async def get_execution_status(execution_name: str | None) -> ExecutionStatus:
     if execution_name is None:
         return ExecutionStatus.unknown
 
+    # Imported here: app.batch uses ExecutionStatus from this module.
+    from app import batch
+
+    if batch.is_batch_job(execution_name):
+        return await batch.get_status(execution_name)
     return await asyncio.to_thread(_execution_status_sync, execution_name)

@@ -21,43 +21,67 @@ from hackbot_runtime.actions.recorder import ActionsRecorder, confirmation
 
 SUBMIT_PATCH_ACTION_TYPE = "phabricator.submit_patch"
 UPDATE_PATCH_ACTION_TYPE = "phabricator.update_patch"
+ADD_COMMENT_ACTION_TYPE = "phabricator.add_comment"
+ADD_INLINE_COMMENT_ACTION_TYPE = "phabricator.add_inline_comment"
+MARK_INLINE_COMMENT_DONE_ACTION_TYPE = "phabricator.mark_inline_comment_done"
 
 # Both patch actions submit the working directory's changes as a diff, so
 # anything gated on "this run submits a patch" — today the diff artifact built
 # in ``context.publish_changes`` — has to cover both types.
 PATCH_ACTION_TYPES = frozenset({SUBMIT_PATCH_ACTION_TYPE, UPDATE_PATCH_ACTION_TYPE})
 
-_PHABRICATOR_TEST_PLAN_HEADER_RE = re.compile(
-    r"^(?:Test Plan|Testplan|Tested|Tests):",
-    re.IGNORECASE | re.MULTILINE,
-)
+# Phabricator reads these labels at the start of a line as commit-message
+# fields. Each pattern is paired with what the agent should do instead.
+_FIELD_LABEL_FIXES = [
+    (
+        re.compile(
+            r"^(?:Test Plan|Testplan|Tested|Tests):", re.IGNORECASE | re.MULTILINE
+        ),
+        "Move the verification details to the test_plan argument",
+    ),
+    (
+        re.compile(
+            r"^(?:Reviewers|Reviewer|Reviewed By):", re.IGNORECASE | re.MULTILINE
+        ),
+        "Reviewers can't be set in the summary, so remove that line",
+    ),
+]
 
 
-def _validate_summary(summary: str | None) -> None:
+def _validate_summary(summary: str | None, tool_name: str) -> None:
     if not summary:
         return
 
-    match = _PHABRICATOR_TEST_PLAN_HEADER_RE.search(summary)
-    if match:
-        raise ToolError(
-            f'Invalid Phabricator summary: "{match.group()}" at the beginning of '
-            "a line belongs in the Test Plan field. Move the verification details "
-            "to the test_plan argument and call submit_patch again."
-        )
+    for pattern, fix in _FIELD_LABEL_FIXES:
+        match = pattern.search(summary)
+        if match:
+            raise ToolError(
+                f'Invalid Phabricator summary: "{match.group()}" at the beginning of '
+                f"a line is parsed by Phabricator as a field. {fix} "
+                f"and call {tool_name} again."
+            )
 
 
 @tool
 async def submit_patch(
     recorder: ActionsRecorder,
-    bug_id: Annotated[int, Field(description="Bug this patch fixes.")],
+    bug_id: Annotated[
+        int | str,
+        Field(
+            description=(
+                "Bug this patch fixes: a bug number, or a reference to a bug "
+                "filed by create_bug in this run."
+            )
+        ),
+    ],
     title: Annotated[
         str,
         Field(
             description=(
                 "Title for the new revision: a single line describing the fix, "
                 "as you would write a commit message subject. Do not include "
-                "reviewer annotations (r=... or r?...): reviewer selection is "
-                "handled on the Phabricator side."
+                "reviewer annotations (r=... or r?...): pass requested "
+                "reviewers in the reviewers argument."
             )
         ),
     ],
@@ -68,8 +92,7 @@ async def submit_patch(
         str | None,
         Field(
             description=(
-                "Revision test plan. If you recorded a Try push, include "
-                "its Treeherder URL using {{actions.<ref>.url}}."
+                "Revision test plan. If you recorded a Try push, link it here."
             )
         ),
     ] = None,
@@ -84,23 +107,23 @@ async def submit_patch(
             ),
         ),
     ] = None,
-    ref: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Optional label for this action so a later action (e.g. a "
-                "bugzilla.add_comment in the same run) can reference its "
-                "result once applied, via {{actions.<ref>.url}} in that "
-                "action's text."
-            ),
-        ),
-    ] = None,
     parent_revision_id: Annotated[
         int | None,
         Field(
             description=(
                 "The revision this patch stacks on (the number after D), when it "
                 "belongs on top of an existing revision rather than on its own."
+            ),
+        ),
+    ] = None,
+    reviewers: Annotated[
+        list[str] | None,
+        Field(
+            description=(
+                "Reviewers the requester explicitly asked for, as Phabricator "
+                "usernames (not email or Bugzilla names) or #group names. "
+                "Only set this when a reviewer was requested; never choose "
+                "reviewers yourself."
             ),
         ),
     ] = None,
@@ -118,11 +141,9 @@ async def submit_patch(
     submission as a proposed action for review; it is not sent to Phabricator
     during the run.
 
-    Set `ref` if you want to reference the new revision's URL from another action
-    in the same run, written as `{{actions.<ref>.url}}` (for example, inside a
-    bug comment).
+    Later actions can reference its `revision_id` and `url`.
     """
-    _validate_summary(summary)
+    _validate_summary(summary, "submit_patch")
     params: dict = {
         "bug_id": bug_id,
         "title": title,
@@ -131,9 +152,9 @@ async def submit_patch(
     }
     if parent_revision_id is not None:
         params["parent_revision_id"] = parent_revision_id
-    action = recorder.record(
-        SUBMIT_PATCH_ACTION_TYPE, params, reasoning=reasoning, ref=ref
-    )
+    if reviewers:
+        params["reviewers"] = reviewers
+    action = recorder.record(SUBMIT_PATCH_ACTION_TYPE, params, reasoning=reasoning)
     return confirmation(action)
 
 
@@ -153,6 +174,37 @@ async def update_patch(
     reasoning: Annotated[
         str, Field(description="Why you are updating this patch (for audit log).")
     ],
+    title: Annotated[
+        str | None,
+        Field(
+            description=(
+                "New title for the revision: the commit message subject line. "
+                "Do not include reviewer annotations (r=... or r?...). "
+                "Leave unset to keep the same title."
+            )
+        ),
+    ] = None,
+    summary: Annotated[
+        str | None,
+        Field(
+            description=(
+                "New summary for the revision: the commit message body. "
+                "Replaces the current summary entirely, so pass the full text. "
+                "Keep test and verification details in test_plan instead. "
+                "Leave unset to keep the same summary."
+            )
+        ),
+    ] = None,
+    test_plan: Annotated[
+        str | None,
+        Field(
+            description=(
+                "New test plan for the revision. Replaces the current one "
+                "entirely. Leave unset to keep the same test plan. If it already "
+                "links a Try push and you recorded a new one, link it here."
+            )
+        ),
+    ] = None,
 ) -> str:
     """Submit your fix as a new diff on an existing Phabricator revision.
 
@@ -166,14 +218,19 @@ async def update_patch(
     first, then call this once you are done. Calling it records the submission as
     a proposed action for review; it is not sent to Phabricator during the run.
 
-    Only the diff changes: the revision keeps its title, summary, and bug
-    association exactly as they are.
+    The revision keeps its title, summary, test plan, and bug association
+    unless you pass a new title, summary, or test_plan.
     """
-    action = recorder.record(
-        UPDATE_PATCH_ACTION_TYPE,
-        {"revision_id": revision_id},
-        reasoning=reasoning,
-    )
+    _validate_summary(summary, "update_patch")
+
+    params: dict = {"revision_id": revision_id}
+    if title:
+        params["title"] = title
+    if summary:
+        params["summary"] = summary
+    if test_plan:
+        params["test_plan"] = test_plan
+    action = recorder.record(UPDATE_PATCH_ACTION_TYPE, params, reasoning=reasoning)
     return confirmation(action)
 
 
@@ -196,8 +253,113 @@ async def add_comment(
     human review; nothing is posted to Phabricator during the run.
     """
     action = recorder.record(
-        "phabricator.add_comment",
+        ADD_COMMENT_ACTION_TYPE,
         {"revision_id": revision_id, "text": text},
+        reasoning=reasoning,
+    )
+    return confirmation(action)
+
+
+@tool
+async def mark_inline_comment_done(
+    recorder: ActionsRecorder,
+    revision_id: Annotated[
+        int,
+        Field(description="Differential revision the comment is on (the D number)."),
+    ],
+    comment_phid: Annotated[
+        str,
+        Field(
+            description=(
+                "The 'comment_phid' of the inline comment, as returned by "
+                "get_revision_comments."
+            )
+        ),
+    ],
+    reasoning: Annotated[
+        str, Field(description="Why this comment is done (for audit log).")
+    ],
+) -> str:
+    """Record marking an inline comment on a Phabricator revision as done.
+
+    Recorded into the run summary for human review; nothing is changed on
+    Phabricator during the run.
+    """
+    action = recorder.record(
+        MARK_INLINE_COMMENT_DONE_ACTION_TYPE,
+        {"revision_id": revision_id, "comment_phid": comment_phid},
+        reasoning=reasoning,
+    )
+    return confirmation(action)
+
+
+@tool
+async def add_inline_comment(
+    recorder: ActionsRecorder,
+    revision_id: Annotated[
+        int, Field(description="Differential revision to comment on (the D number).")
+    ],
+    diff_id: Annotated[
+        int,
+        Field(
+            description=(
+                "Diff the line numbers refer to (the revision's latest_diff_id)."
+            )
+        ),
+    ],
+    file_path: Annotated[
+        str,
+        Field(description=("Path of the file in the diff.")),
+    ],
+    on_new_side: Annotated[
+        bool,
+        Field(
+            description=(
+                "True to comment on the new (right) side of the diff, False for "
+                "the old (left) side."
+            )
+        ),
+    ],
+    line: Annotated[int, Field(ge=1, description="First line the comment applies to.")],
+    line_length: Annotated[
+        int,
+        Field(
+            ge=0,
+            description=(
+                "Number of extra lines the comment covers after `line` "
+                "(0 for a single line)."
+            ),
+        ),
+    ],
+    content: Annotated[str, Field(description="Comment body")],
+    reasoning: Annotated[
+        str, Field(description="Why you are recording this comment (for audit log).")
+    ],
+) -> str:
+    """Record an intended inline comment on a line of a Phabricator revision's diff.
+
+    Posted together with the revision's other recorded edits. Recorded into the
+    run summary for human review; nothing is posted to Phabricator during the
+    run.
+    """
+    # The SDK does not enforce the schema's bounds, so check them here.
+    if line < 1 or line_length < 0:
+        raise ToolError(
+            f"Invalid line range: line must be >= 1 (got {line}) and "
+            f"line_length >= 0 (got {line_length})."
+        )
+
+    action = recorder.record(
+        ADD_INLINE_COMMENT_ACTION_TYPE,
+        {
+            "revision_id": revision_id,
+            "diff_id": diff_id,
+            "file_path": file_path,
+            "on_new_side": on_new_side,
+            "line": line,
+            "line_length": line_length,
+            "content": content,
+        },
         reasoning=reasoning,
     )
     return confirmation(action)

@@ -1,7 +1,13 @@
 import logging
+import threading
 
+import mozci.data  # noqa: F401  # must precede mozci.task (circular import)
 import taskcluster
+from cachetools import TTLCache, cached
+from mozci.push import Push
+from mozci.task import Task, TestTask
 
+from app import lando
 from app.config import settings
 
 logger = logging.getLogger(__name__)
@@ -22,13 +28,18 @@ def get_task(task_id: str) -> dict:
 
 
 def get_hg_revision(task: dict) -> str | None:
-    """Return the GECKO_HEAD_REV (Mercurial revision) of a task, or None.
+    """Return the Mercurial revision of a task's push, or None.
 
     The revision is not in the pulse message, hence the task definition fetch.
-    GECKO_HEAD_REV is an hg revision; the build-repair agent needs a git SHA,
-    so callers must convert it (see app.lando.hg_to_git).
+    Some tasks of an hg push check out the GitHub mirror, so their GECKO_HEAD_REV
+    is a git SHA and is mapped back to hg. The build-repair agent needs a git SHA,
+    so callers must convert the result (see app.lando.hg_to_git).
     """
-    return task.get("payload", {}).get("env", {}).get("GECKO_HEAD_REV")
+    env = task.get("payload", {}).get("env", {})
+    rev = env.get("GECKO_HEAD_REV")
+    if rev and env.get("GECKO_HEAD_REPOSITORY", "").startswith("https://github.com/"):
+        return lando.git_to_hg(rev)
+    return rev
 
 
 def is_action_scheduled(task: dict) -> bool:
@@ -46,3 +57,22 @@ def is_action_scheduled(task: dict) -> bool:
     if not parent:
         return False
     return parent != task.get("taskGroupId")
+
+
+@cached(TTLCache(maxsize=1024, ttl=30 * 60), lock=threading.Lock())
+def group_results(
+    project: str, revision: str, task_id: str, label: str
+) -> dict[str, bool] | None:
+    """``{group: passed}`` of a completed test task, or None if it reported none.
+
+    mozci reads them from Treeherder, or from the task's errorsummary when
+    Treeherder has none. The tag is set rather than read from the task definition:
+    suites that report no groups yield none either way.
+    """
+    task = Task.create(
+        id=task_id, label=label, state="completed", tags={"tests_grouped": "1"}
+    )
+    if not isinstance(task, TestTask):
+        return None
+    task.retrieve_results(Push(revision, branch=project))
+    return {result.group: result.ok for result in task.results} or None

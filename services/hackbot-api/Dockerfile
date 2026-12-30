@@ -3,6 +3,7 @@ FROM python:3.14-slim AS builder
 COPY --from=ghcr.io/astral-sh/uv:latest /uv /uvx /bin/
 
 ENV UV_PROJECT_ENVIRONMENT=/opt/venv
+ENV UV_PYTHON_DOWNLOADS=never
 
 WORKDIR /app
 
@@ -21,6 +22,11 @@ FROM python:3.14-slim AS base
 
 COPY --from=builder /opt/venv /opt/venv
 WORKDIR /app
+
+# For the migration Job (webservices-infra, hackbot-api-migrate), which runs
+# `alembic upgrade head` here with this same image before each deploy.
+COPY services/hackbot-api/alembic.ini ./
+COPY services/hackbot-api/alembic ./alembic
 
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONDONTWRITEBYTECODE=1

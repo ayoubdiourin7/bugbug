@@ -26,7 +26,7 @@ and the channel each reports to:
 | Component                                                       | Reports to                                 |
 | --------------------------------------------------------------- | ------------------------------------------ |
 | `Firefox :: New Tab Page`                                       | `#hnt-dev-triage`                          |
-| `Firefox :: Sidebar`                                            | `#p10y-bots`                               |
+| `Firefox :: Sidebar`                                            | `#core-x-frontend-bots`                    |
 | `Firefox :: Site Permissions`                                   | `#privacy-team-automation`                 |
 | `Toolkit :: Data Sanitization`                                  | `#privacy-team-automation`                 |
 | `Firefox :: Settings UI`                                        | `#fx-recomp-bots`                          |
@@ -39,8 +39,6 @@ and the channel each reports to:
 | `Firefox for Android :: History`                                | `#firefox-android-dev-info`                |
 | `Firefox for Android :: Toolbar`                                | `#firefox-android-dev-info`                |
 | `Firefox for Android :: Homepage`                               | `#firefox-android-dev-info`                |
-| `Toolkit :: Application Update`                                 | `#installer-updater-bug-triage`            |
-| `Firefox :: Installer`                                          | `#installer-updater-bug-triage`            |
 | `Firefox :: General`                                            | `#fx-toolkit-general-triage-notifications` |
 | `Toolkit :: General`                                            | `#fx-toolkit-general-triage-notifications` |
 | `Firefox :: Untriaged`                                          | `#fx-toolkit-general-triage-notifications` |
@@ -50,12 +48,13 @@ and the channel each reports to:
 | `Firefox for Android :: Downloads`                              | `#firefox-android-dev-info`                |
 | `Firefox for Android :: Tabs`                                   | `#firefox-android-dev-info`                |
 | `Firefox for Android :: Translations`                           | `#firefox-android-dev-info`                |
-| `Firefox for Android :: Experimentation and Telemetry`          | `#android-activation-and-trust`            |
-| `Firefox for Android :: Logins`                                 | `#android-activation-and-trust`            |
-| `Firefox for Android :: Onboarding`                             | `#android-activation-and-trust`            |
-| `Firefox for Android :: Privacy`                                | `#android-activation-and-trust`            |
-| `Firefox for Android :: QR`                                     | `#android-activation-and-trust`            |
-| `Firefox for Android :: Settings`                               | `#android-activation-and-trust`            |
+| `Firefox for Android :: Experimentation and Telemetry`          | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: Logins`                                 | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: Onboarding`                             | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: Privacy`                                | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: QR`                                     | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: Settings`                               | `#android-activation-and-trust-triage`     |
+| `Firefox for Android :: WebExtensions`                          | `#android-activation-and-trust-triage`     |
 | `Firefox Build System :: Android Studio and Gradle Integration` | `#android-pie`                             |
 | `DevTools :: about:debugging`                                   | `#devtools-triage`                         |
 | `DevTools :: Application Panel`                                 | `#devtools-triage`                         |
@@ -80,6 +79,12 @@ and the channel each reports to:
 | `DevTools :: Source Editor`                                     | `#devtools-triage`                         |
 | `DevTools :: Storage Inspector`                                 | `#devtools-triage`                         |
 | `DevTools :: Style Editor`                                      | `#devtools-triage`                         |
+| `Firefox :: Tabbed Browser`                                     | `#tabbrowser-triage-bots`                  |
+| `Firefox :: Tabbed Browser: Tab Groups`                         | `#tabbrowser-triage-bots`                  |
+| `Firefox :: Tabbed Browser: Split View`                         | `#tabbrowser-triage-bots`                  |
+| `Toolkit :: Picture-in-Picture`                                 | `#pip-triage`                              |
+| `Firefox :: Screenshots`                                        | `#screenshots-triage`                      |
+| `Firefox :: Enterprise Policies`                                | `#enterprise-policies-triage`              |
 
 No doc path or URL is listed anywhere here. mozilla-central already records where a
 component is documented in its `SPHINX_TREES` declarations, so `docs.py` runs one
@@ -87,30 +92,20 @@ component is documented in its `SPHINX_TREES` declarations, so `docs.py` runs on
 `Toolkit :: Data Sanitization` is the one entry that also says which directory to search,
 via `doc_trees`, because its article is registered by another component's `moz.build`; the
 registration there is still read from the tree. That is what
-replaced the `rules/areas/` directory: eight hand-written files restating structure that
-`toolkit/mozapps/update/docs/`, `browser/installer/windows/docs/`,
+replaced the `rules/areas/` directory: hand-written files restating structure that
 `extensions/permissions/docs/`, `toolkit/components/ipprotection/docs/` and the rest
 already document, and that drifted from them. What the docs cannot carry survives as a
 `notes` string on each entry: which of two similar things a bug is about, what a symptom
 in one layer means about another, and whether the area is tested at all.
 
-Install and update bugs are the odd ones out: they arrive as a failure with an
-error code and an `update.log` or installer log, usually with no steps to
-reproduce and no screenshot. That is the normal shape of a bug in that area, so
-`frontend-triage.md` says so explicitly — otherwise the ruleset's papercut
-framing reads as a reason to skip them. `severity-assessment.md` starts them at
-S2 rather than the S3 a papercut would get, since a user who cannot update is
-left on an unpatched build with no in-product workaround.
-
-IP Protection has the same S2 floor, for the same reason: turning the VPN off is
-not a workaround for it not working. It carries one extra instruction, because the
+IP Protection starts at S2 rather than the S3 a papercut would get: turning the VPN off
+is not a workaround for it not working. It carries one extra instruction, because the
 distinction does not survive a bug report — state merely _displayed_ wrong is a UI
 bug, while state actually wrong means traffic is unproxied and belongs above S2.
 
 Poor fits: crashes, hangs, assertions and sanitizer reports (those belong to
-[`bug-fix`](../bug-fix/)) — note that "the installer failed" is not a crash
-report — anything outside user-facing Firefox, and bugs whose fix can only be
-judged by _seeing_ the rendered result.
+[`bug-fix`](../bug-fix/)), anything outside user-facing Firefox, and bugs whose fix
+can only be judged by _seeing_ the rendered result.
 
 The `scoping.md` ruleset runs first and filters out non-defects, tracking/`meta`
 bugs and intermittent test failures with a short note instead of an invented fix
@@ -257,7 +252,7 @@ Two further hooks shape the comment text as it is recorded:
   brace group, `ai-triage-{wrong-file, wrong-cause, …}`, so the list stays one
   line as it grows. The same hook closes the
   comment by asking for a `needinfo?` on `hackbot@mozilla.tld`, which triggers a
-  `bug-fix` run ([triggers.md](../../docs/hackbot/triggers.md)).
+  `bug-fix` run ([starting-runs.md](../../docs/hackbot/usage/starting-runs.md#from-a-bug)).
 
 The tags go under the runtime's shared footer inviting a 👍 or 👎 reaction, which
 `bugzilla.add_comment` has already appended by the time the hook runs. Those
@@ -267,7 +262,7 @@ authorizes.
 
 ## Slack notification
 
-A run that applies itself reports two lines to the channel of the team that owns
+A run reports two lines to the channel of the team that owns
 the bug's component: the bug, linked, with the run's one-line summary, and a link
 to the run. An `S1` the run is confident about adds a `:red_circle:` and names the
 level as `(suggested S1)` — suggested, because nothing was written to the field.
@@ -276,9 +271,9 @@ which omits its severity block on the same threshold. Nothing else — the analy
 is on the bug, the detail is in the run, and the channel already says which
 component this is.
 
-The audience is the team whose bug was just written to by nobody, so only an
-auto-applied run notifies. A medium or low result wrote nothing to Bugzilla and
-stays silent, even if someone applies it by hand later.
+Every run notifies, whether or not it applied itself. A medium or low result wrote
+nothing to Bugzilla, so the message carries `HELD_NOTE` instead: the channel is the
+only place anyone learns there is an analysis waiting on a decision.
 
 Routing is the `channel` on each `TRIAGE_SCOPE` entry in `config.py`, looked up by
 `"<Product> :: <Component>"` through the derived `SLACK_CHANNELS` — so
@@ -288,13 +283,12 @@ sends a New Tab Page run to `#hnt-dev-triage`.
 Four things about that which are not obvious from reading the registry:
 
 - **The key is the component, not the team**, so two components may share a channel, as
-  the installer and the updater do and as site permissions and data sanitization do,
-  without either knowing about the other.
+  site permissions and data sanitization do, without either knowing about the other.
 - **There is deliberately no default channel**, since posting one team's triage into
   another team's channel is worse than silence.
 - **`TRIAGE_SCOPE` is narrower than what the agent will triage.** It is the routing
-  table, and it should stay in step with bugbot's `TRIAGED_COMPONENTS`, which decides
-  what arrives automatically. `scoping.md` puts _any_ user-facing Firefox defect in
+  table, and bugbot reads it, through the generated `scope.json`, to decide what
+  arrives automatically. `scoping.md` puts _any_ user-facing Firefox defect in
   scope, so a bug handed to the agent by hand in some other component is triaged
   normally and reports to nobody. The system prompt says so explicitly, because a list
   of components read as exhaustive is how an in-scope bug gets declared out of scope.
@@ -319,9 +313,9 @@ notifies. The run page shows the failed action.
 
 - **`rules/`** is the main behavior dial. `scoping.md` decides what gets skipped;
   `frontend-triage.md` sets comment content and the confidence thresholds for
-  recording an action. The agent globs the directory and reads only what it judges
-  relevant, so new `.md` files extend it — see `rules/README.md` for how to author
-  one. Neither file lists components; `TRIAGE_SCOPE` in `config.py` does.
+  recording an action. The agent always reads those two, then globs the directory
+  for the rest and reads only what it judges relevant, so new `.md` files extend
+  it — see `rules/README.md` for how to author one. Neither file lists components; `TRIAGE_SCOPE` in `config.py` does.
 - **`prompts/system.md`** holds the standing instructions: output format, the
   read-only mandate, when to reach for Searchfox versus reading a file, and how to use
   the in-tree documentation. It names no component: the component index and the
@@ -332,7 +326,8 @@ notifies. The run page shows the failed action.
 
 ## Adding a triage component
 
-One `ScopedComponent` entry in `config.py`, and a row in the table above:
+One `ScopedComponent` entry in `config.py`, a row in the table above, and a
+regenerated `scope.json`:
 
 ```python
 ScopedComponent(
@@ -366,8 +361,13 @@ ScopedComponent(
 - **`related`** ships another component's guidance alongside this one, for bugs that
   routinely turn out to be somewhere else.
 
-`tests/test_plan.py` fails if the entry has no `trees`, if a `related` key does not
-resolve, or if its `notes` name a path the citation hook would then refuse.
+Regenerate `scope.json` from this directory with
+`uv run python -c "from hackbot_agents.frontend_triage.config import scope_json; print(scope_json(), end='')" > scope.json`.
+bugbot fetches it from `master` to decide which components it sends here, so merging
+the entry is what turns automatic triage on; no bugbot change or release is needed.
+
+`tests/test_plan.py` fails if `scope.json` is stale, if the entry has no `trees`, if a
+`related` key does not resolve, or if its `notes` name a path the citation hook would then refuse.
 
 ## Registration
 

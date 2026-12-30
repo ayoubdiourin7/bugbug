@@ -30,6 +30,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import shlex
 import shutil
 import signal
@@ -63,11 +64,12 @@ pytestmark = pytest.mark.skipif(
 HOME = Path("/home/agent")
 WORKSPACE_VOLUME = "bug-fix-image-test-workspace"
 SRC = Path("/workspace/firefox")
+MOZBUILD = Path("/workspace/.mozbuild")
 PYTEST_VERSION = "9.1.0"
 
 # Where bootstrap puts minidump-stackwalk, and a release to stand in for it in the
 # tests that don't bootstrap.
-MDSW_DIR = HOME / ".mozbuild" / "minidump-stackwalk"
+MDSW_DIR = MOZBUILD / "minidump-stackwalk"
 MDSW_URL = (
     "https://github.com/rust-minidump/rust-minidump/releases/download/v0.27.0/"
     "minidump-stackwalk-x86_64-unknown-linux-gnu.tar.xz"
@@ -180,6 +182,11 @@ def test_runs_unprivileged_with_writable_workspace():
     assert sh("whoami").strip() == "agent"
     Path("/workspace/probe").touch()
     Path("/workspace/probe").unlink()
+
+
+def test_toolchain_caches_on_workspace():
+    assert os.environ["MOZBUILD_STATE_PATH"] == str(MOZBUILD)
+    assert os.environ["GRADLE_USER_HOME"] == "/workspace/.gradle"
 
 
 def test_x_display_accepts_clients():
@@ -741,7 +748,7 @@ def check_profile_analysis(binary, tmp_path, *, native_symbols):
     """Profile a page busy in a JS function, and find the function in it.
 
     As the Firefox tree's profiler-analysis skill would: with profiler-cli,
-    symbolicating with samply. Needs what bootstrap installs (node, samply).
+    symbolicating with samply. Needs what bootstrap installs (profiler-cli, samply).
     """
     page = tmp_path / "busy.html"
     page.write_text(BUSY_PAGE)
@@ -773,6 +780,142 @@ def check_profile_analysis(binary, tmp_path, *, native_symbols):
             assert not [f for f in native if f["name"].startswith("0x")], native
     finally:
         profiler_cli("stop", session=session, check=False)
+
+
+A11Y_PAGE = (
+    "<!DOCTYPE html><title>Probe page</title>"
+    "<h1>Hackbot heading</h1><button>Hackbot probe</button>"
+)
+
+# The probe page's accessibility tree as AT-SPI clients see it, skipping other
+# documents (the first-run page Firefox may open).
+ATSPI_TREE = """
+import gi
+
+gi.require_version("Atspi", "2.0")
+from gi.repository import Atspi
+
+def walk(node, depth):
+    role, name = node.get_role_name(), node.get_name()
+    if role == "document web" and name != "Probe page":
+        return
+    if depth is None and role == "document web":
+        depth = 0
+    if depth is not None:
+        print("  " * depth + f"{role}: {name}")
+    for i in range(node.get_child_count()):
+        if child := node.get_child_at_index(i):
+            walk(child, None if depth is None else depth + 1)
+
+desktop = Atspi.get_desktop(0)
+for i in range(desktop.get_child_count()):
+    app = desktop.get_child_at_index(i)
+    if app is not None and app.get_name() == "Firefox":
+        walk(app, None)
+"""
+
+
+@contextlib.contextmanager
+def firefox_showing(binary, page, profile, *, env=None):
+    """Firefox started from the agent's shell, showing ``page`` on the display."""
+    profile.mkdir()
+    # Neither the first-run page nor, in its place, the data reporting
+    # notification bar, which would take the focus.
+    (profile / "user.js").write_text(
+        'user_pref("datareporting.policy.dataSubmissionPolicyBypassNotification", true);\n'
+        'user_pref("datareporting.policy.firstRunURL", "");\n'
+    )
+    firefox = subprocess.Popen(
+        [binary, "--no-remote", "--profile", profile, page.as_uri()],
+        env=env,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        yield firefox
+    finally:
+        firefox.terminate()
+        firefox.wait()
+
+
+def check_accessibility_tree(binary, tmp_path):
+    """Firefox's accessibility tree, as the agent would inspect it with Atspi."""
+    page = tmp_path / "a11y.html"
+    page.write_text(A11Y_PAGE)
+    # Firefox only exposes its tree when asked to: by this, or by a screen reader
+    # running.
+    env = {**os.environ, "GNOME_ACCESSIBILITY": "1"}
+    with firefox_showing(binary, page, tmp_path / "profile", env=env):
+        for _ in range(60):
+            time.sleep(1)
+            tree = run(["python", "-c", ATSPI_TREE], timeout=60).stdout
+            if "button:" in tree:
+                break
+    assert tree == (
+        "document web: Probe page\n  heading: Hackbot heading\n  button: Hackbot probe\n"
+    )
+
+
+def orca_speech(log):
+    """What Orca said, from its debug log."""
+    if not log.exists():
+        return []
+    return re.findall(r"SPEECH OUTPUT: '(.*)' \{", log.read_text(errors="replace"))
+
+
+def wait_for_speech(log, text, *, after=0, timeout=60):
+    """Wait for Orca to say something containing ``text``, after its first ``after``."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if any(text in said for said in orca_speech(log)[after:]):
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"Orca didn't say {text!r}, only {orca_speech(log)[after:]}")
+
+
+def check_screen_reader(binary, tmp_path):
+    """The Orca screen reader reads Firefox's pages and follows the keyboard."""
+    page = tmp_path / "a11y.html"
+    page.write_text(A11Y_PAGE)
+    log = tmp_path / "orca.log"
+    # Orca reads pages out once they load, and keys pressed meanwhile stop it,
+    # with the focus left where it got to; only announce what's on the page.
+    prefs = tmp_path / "orca"
+    prefs.mkdir()
+    profile = {"profile": ["Default", "default"], "sayAllOnLoad": False}
+    (prefs / "user-settings.conf").write_text(
+        json.dumps(
+            {
+                "general": {},
+                "pronunciations": {},
+                "keybindings": {},
+                "profiles": {
+                    "default": {**profile, "pronunciations": {}, "keybindings": {}}
+                },
+            }
+        )
+    )
+    orca = subprocess.Popen(
+        ["orca", "--user-prefs", prefs, "--debug-file", log],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    try:
+        wait_for_speech(log, "Screen reader on.")
+        with firefox_showing(binary, page, tmp_path / "profile"):
+            wait_for_speech(log, "Page has 1 heading.")
+            # Tab to the button, then back to the heading with Orca's own
+            # browse-mode navigation.
+            for key, text in (
+                ("Tab", "Hackbot probe button"),
+                ("h", "Hackbot heading"),
+            ):
+                said = len(orca_speech(log))
+                run(["xdotool", "key", key])
+                wait_for_speech(log, text, after=said)
+    finally:
+        orca.terminate()
+        orca.wait()
 
 
 def test_evaluate_testcase_without_crash(nightly):
@@ -815,6 +958,14 @@ def test_firefox_content_sandbox(nightly, tmp_path):
 
 def test_firefox_profiler(nightly, tmp_path):
     check_profiler(nightly, tmp_path)
+
+
+def test_firefox_accessibility_tree(nightly, tmp_path):
+    check_accessibility_tree(nightly, tmp_path)
+
+
+def test_screen_reader(nightly, tmp_path):
+    check_screen_reader(nightly, tmp_path)
 
 
 @pytest.fixture
@@ -908,8 +1059,7 @@ def test_artifact_build_and_tests(bootstrapped_checkout, tmp_path):
     configure = mach("configure", timeout=1800)
     assert f"checking for rustc... {HOME}/.cargo/bin/rustc" in configure
     assert (
-        f"checking for the target C compiler... {HOME}/.mozbuild/clang/bin/clang"
-        in configure
+        f"checking for the target C compiler... {MOZBUILD}/clang/bin/clang" in configure
     )
 
     # Running tests needs a build; an artifact one is quick.
@@ -1031,6 +1181,8 @@ def test_full_build_and_tests(bootstrapped_checkout, tmp_path_factory):
     check_screenshot(fx.binary, tmp_path_factory.mktemp("screenshot"))
     check_content_sandbox(fx.binary, tmp_path_factory.mktemp("sandbox"))
     check_profiler(fx.binary, tmp_path_factory.mktemp("profiler"))
+    check_accessibility_tree(fx.binary, tmp_path_factory.mktemp("a11y"))
+    check_screen_reader(fx.binary, tmp_path_factory.mktemp("screen_reader"))
 
     step("Profiling a page and analyzing the profile")
     check_profile_analysis(
@@ -1160,7 +1312,9 @@ if not INSIDE:
             arg for name, value in env.items() for arg in ("-e", f"{name}={value}")
         ]
         # The image's Python has no pip; install pytest with the system one.
+        # Bootstrap's state is in the shared volume too: start each run without it.
         command = (
+            "rm -rf /workspace/.mozbuild /workspace/.gradle && "
             "/usr/local/bin/python3 -m pip install --quiet --disable-pip-version-check "
             f"--target /tmp/pydeps pytest=={PYTEST_VERSION} && cd /tmp && "
             "PYTHONPATH=/tmp/pydeps python -m pytest -s -v -rs -p no:cacheprovider "

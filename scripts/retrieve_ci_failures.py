@@ -18,7 +18,7 @@ import requests
 import tenacity
 from tqdm import tqdm
 
-from bugbug import db, repository, utils
+from bugbug import db, redash, repository, utils
 
 basicConfig(level=INFO)
 logger = getLogger(__name__)
@@ -26,7 +26,9 @@ logger = getLogger(__name__)
 CI_FAILURES_DB = "data/ci_failures.json"
 db.register(
     CI_FAILURES_DB,
-    "https://community-tc.services.mozilla.com/api/index/v1/task/project.bugbug.data_ci_failures.latest/artifacts/public/ci_failures.json.zst",
+    utils.lazy_index_url(
+        "project.bugbug.data_ci_failures.latest/artifacts/public/ci_failures.json.zst"
+    ),
     1,
 )
 
@@ -47,19 +49,17 @@ def download_dbs():
 
 
 def query_push_id_by_revision(revision):
-    # https://sql.telemetry.mozilla.org/queries/120004/source
-    # SELECT MIN(p.id) AS first_push_id
-    # FROM push p
-    # WHERE p.repository_id = '{{ repository_id }}'
-    #   AND p.revision = '{{ revision }}';
-    results = utils.query_redash(
-        120004,
-        {
-            "repository_id": 77,
-            "revision": revision,
-        },
+    # Treeherder's commit_revision filter matches any commit of a push, not only its tip.
+    r = utils.get_session("treeherder").get(
+        "https://treeherder.mozilla.org/api/project/autoland/push/",
+        params={"commit_revision": revision},
+        headers={"User-Agent": utils.get_user_agent()},
     )
-    return results[0]["first_push_id"]
+    r.raise_for_status()
+    pushes = r.json()["results"]
+    if not pushes:
+        raise RuntimeError(f"No autoland push found containing {revision}")
+    return pushes[0]["id"]
 
 
 def query_first_push_id_by_date(date):
@@ -68,7 +68,7 @@ def query_first_push_id_by_date(date):
     # FROM push p
     # WHERE p.repository_id = '{{ repository_id }}'
     #   AND p.time >= '{{ startdate }}';
-    results = utils.query_redash(
+    results = redash.query_redash(
         119896,
         {
             "repository_id": 77,
@@ -79,7 +79,7 @@ def query_first_push_id_by_date(date):
 
 
 def get_fixed_by_commit_data(first_push_id, last_push_id):
-    return utils.query_redash(
+    return redash.query_redash(
         111789,
         {
             "first_push_id": first_push_id,

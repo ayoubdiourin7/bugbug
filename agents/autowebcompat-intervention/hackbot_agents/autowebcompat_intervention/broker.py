@@ -17,22 +17,23 @@ credentials:
 """
 
 import logging
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
-import bugsy
 import uvicorn
 from agent_tools import bugzilla
 from agent_tools import phabricator as phabricator_tools
 from agent_tools.bugzilla import BugzillaContext
 from agent_tools.claude_sdk import build_sdk_server
 from agent_tools.phabricator import PhabricatorContext
-from hackbot_runtime import configure_broker_sentry
+from bugzilla_client import BugzillaClient, BugzillaSettings
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from phabricator_client import PhabricatorClient, PhabricatorSettings
 from phabricator_proxy import create_app as conduit_proxy
 from pydantic_settings import BaseSettings, SettingsConfigDict
 from starlette.applications import Starlette
 from starlette.routing import Mount
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 log = logging.getLogger("autowebcompat-intervention-broker")
 
@@ -51,18 +52,20 @@ class BrokerInputs(BaseSettings):
     )
 
 
-def mcp_endpoint(manager: StreamableHTTPSessionManager):
+def mcp_endpoint(manager: StreamableHTTPSessionManager) -> ASGIApp:
     """An ASGI app serving one MCP server over streamable HTTP."""
 
-    async def handler(scope, receive, send):
+    async def handler(scope: Scope, receive: Receive, send: Send) -> None:
         await manager.handle_request(scope, receive, send)
 
     return handler
 
 
 def build_app(inputs: BrokerInputs) -> Starlette:
-    client = bugsy.Bugsy(
-        api_key=inputs.bugzilla_api_key, bugzilla_url=inputs.bugzilla_api_url
+    client = BugzillaClient(
+        BugzillaSettings(
+            api_url=inputs.bugzilla_api_url, api_key=inputs.bugzilla_api_key
+        )
     )
     bugzilla_config = build_sdk_server(
         "bugzilla", BugzillaContext(client=client), bugzilla.TOOLS
@@ -82,8 +85,13 @@ def build_app(inputs: BrokerInputs) -> Starlette:
     )
 
     @asynccontextmanager
-    async def lifespan(app):
-        async with bugzilla_manager.run(), phabricator_manager.run():
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        async with (
+            client,
+            phabricator_client,
+            bugzilla_manager.run(),
+            phabricator_manager.run(),
+        ):
             log.info(
                 "broker ready on %s:%d (bugzilla + phabricator read-only, "
                 "phabricator conduit proxy)",
@@ -107,7 +115,6 @@ def main() -> None:
         level=logging.INFO,
         format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     )
-    configure_broker_sentry(main)
     inputs = BrokerInputs()
     app = build_app(inputs)
     uvicorn.run(app, host=inputs.host, port=inputs.port, log_config=None)

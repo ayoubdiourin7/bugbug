@@ -1,16 +1,22 @@
 import logging
+from collections import Counter
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from functools import cache
 from typing import Collection, Iterable
 
+import yaml
+from langchain_core.exceptions import ContextOverflowError
+
 from app.config import settings
 from app.database.models import GeneratedComment, ReviewRequest
 from app.enums import Platform
-from bugbug.tools.core.exceptions import LargeDiffError, RecursionLimitError
+from bugbug.tools.core.data_types import CommentSeverity, InlineComment
+from bugbug.tools.core.exceptions import RecursionLimitError
 from bugbug.tools.core.platforms.phabricator import (
     PhabricatorPatch,
-    get_phabricator_client,
+    create_inline_comment,
+    create_revision_comment,
 )
 
 logger = logging.getLogger(__name__)
@@ -65,7 +71,7 @@ async def process_review(
     else:
         raise ValueError(f"Unsupported platform: {review_request.platform}")
 
-    if not patch.is_accessible() or not patch.is_public():
+    if not await patch.is_accessible() or not patch.is_public():
         age = datetime.now(UTC) - review_request.created_at
         if age < VISIBILITY_TIMEOUT:
             raise RevisionNotYetPublicError(
@@ -82,9 +88,9 @@ async def process_review(
 
     try:
         result = await tool.run(patch)
-    except LargeDiffError as e:
+    except ContextOverflowError as e:
         raise ReviewProcessingError(
-            "The diff size exceeds the current processing limits."
+            "The review exceeded the model's context window."
         ) from e
     except RecursionLimitError as e:
         raise ReviewProcessingError(
@@ -92,15 +98,7 @@ async def process_review(
         ) from e
 
     generated_comments = [
-        GeneratedComment(
-            review_request_id=review_request.id,
-            file_path=comment.filename,
-            line_start=comment.start_line,
-            line_end=comment.end_line,
-            on_new=not comment.on_removed_code,
-            content=comment.content,
-            details=comment.details,
-        )
+        build_generated_comment(review_request.id, comment)
         for comment in result.review_comments
     ]
 
@@ -109,6 +107,23 @@ async def process_review(
         result.patch_summary,
         result.general_comment,
         result.details,
+    )
+
+
+def build_generated_comment(
+    review_request_id: int, comment: InlineComment
+) -> GeneratedComment:
+    """Build the database row for an inline comment produced by the review tool."""
+    return GeneratedComment(
+        review_request_id=review_request_id,
+        file_path=comment.filename,
+        line_start=comment.start_line,
+        line_end=comment.end_line,
+        on_new=not comment.on_removed_code,
+        content=comment.content,
+        severity=comment.severity,
+        category=comment.category,
+        details=comment.details,
     )
 
 
@@ -135,8 +150,6 @@ async def _submit_review_to_phabricator(
     review_request: ReviewRequest, generated_comments: Collection[GeneratedComment]
 ) -> AsyncIterator[tuple[GeneratedComment, int]]:
     """Submit generated comments to Phabricator."""
-    phabricator = get_phabricator_client()
-
     for comment in generated_comments:
         if comment.platform_comment_id:
             # This could happen if the submission process is retried after a
@@ -148,37 +161,58 @@ async def _submit_review_to_phabricator(
             )
             continue
 
-        phabricator_inline_comment = phabricator.request(
-            "differential.createinline",
-            revisionID=review_request.revision_id,
-            diffID=review_request.diff_id,
-            filePath=comment.file_path,
-            isNewFile=comment.on_new,
-            lineNumber=comment.line_start,
-            lineLength=comment.line_end - comment.line_start,
-            content=comment.content,
+        inline_comment_id = await create_inline_comment(
+            revision_id=review_request.revision_id,
+            diff_id=review_request.diff_id,
+            file_path=comment.file_path,
+            is_new_file=comment.on_new,
+            line_number=comment.line_start,
+            line_length=comment.line_end - comment.line_start,
+            content=format_inline_comment_content(comment),
         )
 
         # We yield here to allow the caller to save the platform comment id to
         # the database.
-        yield comment, phabricator_inline_comment["id"]
+        yield comment, inline_comment_id
 
     is_first_review = await review_request.is_first_published_review()
 
-    phabricator.request(
-        "differential.createcomment",
-        revision_id=review_request.revision_id,
-        attach_inlines=1,
-        message=(
-            create_main_review_comment(review_request, generated_comments)
-            if is_first_review
-            else None
+    await create_revision_comment(
+        review_request.revision_id,
+        message=create_main_review_comment(
+            review_request,
+            generated_comments,
+            include_feedback_note=is_first_review,
         ),
     )
 
 
+def format_inline_comment_content(comment: GeneratedComment) -> str:
+    """Return the inline comment text to post, with severity frontmatter if enabled.
+
+    The stored `content` stays raw so the frontmatter does not leak into
+    comment examples or matching.
+    """
+    if not settings.severity_frontmatter_enabled or comment.severity is None:
+        return comment.content
+
+    # `safe_dump` can't represent `StrEnum` members, so dump their values.
+    metadata = {
+        key: str(value)
+        for key, value in (
+            ("severity", comment.severity),
+            ("category", comment.category),
+        )
+        if value is not None
+    }
+    frontmatter = yaml.safe_dump({"reviewhelper": metadata}, sort_keys=False)
+    return f"---\n{frontmatter}---\n{comment.content}"
+
+
 def create_main_review_comment(
-    review_request: ReviewRequest, generated_comments: Collection[GeneratedComment]
+    review_request: ReviewRequest,
+    generated_comments: Collection[GeneratedComment],
+    include_feedback_note: bool = True,
 ) -> str:
     """Create the main review comment that summarizes the review results."""
     diff_url = f"{settings.phabricator_url}/D{review_request.revision_id}?id={review_request.diff_id}"
@@ -187,7 +221,11 @@ def create_main_review_comment(
     if review_request.general_comment:
         parts.append(review_request.general_comment)
 
-    if generated_comments:
+    severity_summary = summarize_severities(generated_comments)
+    if severity_summary:
+        parts.append(f"**Findings:** {severity_summary}")
+
+    if generated_comments and include_feedback_note:
         if review_request.general_comment:
             parts.append("\n---\n")
         parts.append(
@@ -196,3 +234,30 @@ def create_main_review_comment(
         )
 
     return "\n".join(parts)
+
+
+def summarize_severities(generated_comments: Iterable[GeneratedComment]) -> str:
+    """Summarize comment counts per severity, e.g. "1 critical · 2 nits".
+
+    Severities without comments are omitted, and an empty string is returned
+    when no comment has a severity.
+    """
+    counts = Counter(
+        comment.severity
+        for comment in generated_comments
+        if comment.severity is not None
+    )
+
+    summary_parts = []
+    for severity in CommentSeverity:
+        count = counts[severity]
+        if not count:
+            continue
+        label = (
+            f"{severity}s"
+            if severity == CommentSeverity.NIT and count > 1
+            else severity
+        )
+        summary_parts.append(f"{count} {label}")
+
+    return " · ".join(summary_parts)

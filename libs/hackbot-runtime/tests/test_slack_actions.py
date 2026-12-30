@@ -34,16 +34,25 @@ async def test_post_message_rejects_blank_arguments(channel, text):
     assert rec.actions == []
 
 
-def test_record_message_supports_a_ref_for_later_reference():
+async def test_reply_goes_to_the_thread_set_for_the_run():
     rec = ActionsRecorder()
-    action = slack.record_message(rec, "sheriffs", "backout recommended", ref="notice")
-    assert action["ref"] == "notice"
-    assert action["params"]["channel"] == "sheriffs"
-    assert rec.actions[0]["ref"] == "notice"
+    rec.add_hook("slack.reply", slack.reply_in_thread("C1", "1700000000.000100"))
+    await slack.reply(rec, text="done", reasoning="the requester asked")
+    assert rec.actions == [
+        {
+            "type": "slack.reply",
+            "params": {
+                "text": "done",
+                "channel": "C1",
+                "thread_ts": "1700000000.000100",
+            },
+            "reasoning": "the requester asked",
+        }
+    ]
 
 
 def test_tools_are_exposed_under_the_slack_namespace():
-    assert [t.dotted for t in slack.TOOLS] == ["slack.post_message"]
+    assert [t.dotted for t in slack.TOOLS] == ["slack.post_message", "slack.reply"]
 
 
 # --- blocks ---

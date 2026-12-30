@@ -59,6 +59,11 @@ def _signing_credentials() -> impersonated_credentials.Credentials:
     )
 
 
+def signing_account() -> str:
+    """The email of the service account this service runs, and signs, as."""
+    return _signing_credentials().service_account_email
+
+
 @lru_cache(maxsize=1)
 def _client() -> storage.Client:
     return storage.Client(
@@ -66,7 +71,7 @@ def _client() -> storage.Client:
     )
 
 
-def _generate_post_policy_sync(run_id: str) -> dict[str, Any]:
+def _generate_post_policy_sync(run_id: str, timeout_seconds: int) -> dict[str, Any]:
     """Mint a V4 signed POST policy for uploads under `runs/<run_id>/`.
 
     `storage.Client.generate_signed_post_policy_v4` insists on adding an
@@ -80,9 +85,7 @@ def _generate_post_policy_sync(run_id: str) -> dict[str, Any]:
         raise RuntimeError("results_bucket not configured")
 
     prefix = run_prefix(run_id)
-    expiration_seconds = (
-        settings.job_execution_timeout_seconds + settings.signed_policy_grace_seconds
-    )
+    expiration_seconds = timeout_seconds + settings.signed_policy_grace_seconds
 
     creds = _signing_credentials()
     sa_email = creds.service_account_email
@@ -123,8 +126,8 @@ def _generate_post_policy_sync(run_id: str) -> dict[str, Any]:
     return {"url": url, "fields": fields}
 
 
-async def generate_results_policy(run_id: str) -> dict[str, Any]:
-    return await asyncio.to_thread(_generate_post_policy_sync, run_id)
+async def generate_results_policy(run_id: str, timeout_seconds: int) -> dict[str, Any]:
+    return await asyncio.to_thread(_generate_post_policy_sync, run_id, timeout_seconds)
 
 
 def _read_summary_sync(run_id: str) -> RunSummary | None:
@@ -209,6 +212,33 @@ def _generate_artifact_download_url_sync(
         expiration=datetime.timedelta(seconds=expiration_seconds),
         method="GET",
         credentials=_signing_credentials(),
+    )
+
+
+def _generate_artifact_download_urls_sync(
+    run_id: str, artifact_names: list[str], expiration_seconds: int
+) -> dict[str, str]:
+    bucket = _client().bucket(settings.results_bucket)
+    return {
+        name: bucket.blob(f"{run_prefix(run_id)}{name}").generate_signed_url(
+            version="v4",
+            expiration=datetime.timedelta(seconds=expiration_seconds),
+            method="GET",
+            credentials=_signing_credentials(),
+        )
+        for name in artifact_names
+    }
+
+
+async def generate_artifact_download_urls(
+    run_id: str, artifact_names: list[str], expiration_seconds: int
+) -> dict[str, str]:
+    """Signed GET URLs for artifacts already listed on the run, by name."""
+    return await asyncio.to_thread(
+        _generate_artifact_download_urls_sync,
+        run_id,
+        artifact_names,
+        expiration_seconds,
     )
 
 

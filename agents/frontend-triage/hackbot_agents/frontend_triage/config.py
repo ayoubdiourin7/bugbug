@@ -1,3 +1,4 @@
+import json
 from typing import NamedTuple
 
 # Bugzilla MCP tool names as exposed to the agent (mcp__<server>__<tool>).
@@ -113,8 +114,9 @@ class ScopedComponent(NamedTuple):
 # This is narrower than what the agent will triage. `rules/scoping.md` puts any
 # user-facing Firefox defect in scope, and a bug handed to the agent by hand is triaged
 # on that rule whether or not its component is named here -- it just reports to nobody.
-# What this tuple decides is routing, and it should stay in step with bugbot's
-# `TRIAGED_COMPONENTS`, which decides what arrives automatically.
+# What this tuple decides is routing, and it is also what arrives automatically: bugbot
+# reads `scope.json`, generated from it by `scope_json` below, to pick the components it
+# sends here.
 #
 # A channel belongs to the team that owns the component, so the routing does too: a
 # component that is not listed sends nothing, since posting one team's triage into
@@ -149,7 +151,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox",
         "Sidebar",
-        "#p10y-bots",
+        "#core-x-frontend-bots",
         trees=("browser/components/sidebar/",),
         owns=("browser/components/sidebar/",),
         notes=(
@@ -182,6 +184,9 @@ TRIAGE_SCOPE = (
             "misses entirely. Note also that `browser/base/content/test/sidebar/` is "
             "`Firefox :: General` in `moz.build`, not this component."
         ),
+        # The notes above send vertical-tabs bugs to the tab strip, which Tabbed Browser
+        # owns, so citing it would be refused without that guidance loaded.
+        related=("Firefox :: Tabbed Browser",),
     ),
     ScopedComponent(
         "Firefox",
@@ -211,7 +216,7 @@ TRIAGE_SCOPE = (
         ),
     ),
     # Site Permissions and Data Sanitization are triaged by the same team, so they share a
-    # channel, the way the installer and the updater do below.
+    # channel.
     ScopedComponent(
         "Toolkit",
         "Data Sanitization",
@@ -268,7 +273,7 @@ TRIAGE_SCOPE = (
             "shutdownhang from a reporter who has clear-on-shutdown enabled localizes "
             "here rather than in the crash reporter.\n\n"
             "**Coverage is good, so an empty `relevant_tests` is almost always wrong "
-            "here** -- the opposite of Installer. 23 files in "
+            "here**. 23 files in "
             "`browser/base/content/test/sanitize/`, 39 under "
             "`toolkit/components/cleardata/tests/` across xpcshell, browser and "
             "marionette, and `browser/modules/test/unit/test_Sanitizer_interrupted_v2.js` "
@@ -702,7 +707,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "QR",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -761,7 +766,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "Experimentation and Telemetry",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -835,7 +840,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "Logins",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -909,7 +914,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "Onboarding",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -974,7 +979,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "Privacy",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -1048,7 +1053,7 @@ TRIAGE_SCOPE = (
     ScopedComponent(
         "Firefox for Android",
         "Settings",
-        "#android-activation-and-trust",
+        "#android-activation-and-trust-triage",
         trees=(
             "mobile/android/fenix/",
             "mobile/android/android-components/",
@@ -1104,6 +1109,75 @@ TRIAGE_SCOPE = (
             "Firefox for Android :: Downloads",
             "Firefox for Android :: Experimentation and Telemetry",
             "Firefox for Android :: Privacy",
+        ),
+    ),
+    ScopedComponent(
+        "Firefox for Android",
+        "WebExtensions",
+        "#android-activation-and-trust-triage",
+        trees=(
+            "mobile/android/fenix/",
+            "mobile/android/android-components/",
+            "mobile/shared/components/extensions/",
+        ),
+        owns=(
+            "mobile/android/fenix/",
+            "mobile/android/android-components/",
+            "mobile/android/android-components/components/feature/addons/",
+            "mobile/android/android-components/components/support/webextensions/",
+            "mobile/android/android-components/components/concept/engine/src/main/java/mozilla/components/concept/engine/webextension/",
+            "mobile/android/android-components/components/browser/engine-gecko/src/main/java/mozilla/components/browser/engine/gecko/webextension/",
+            "mobile/android/fenix/app/src/main/java/org/mozilla/fenix/addons/",
+            "mobile/android/fenix/app/src/main/java/org/mozilla/fenix/extension/",
+            "mobile/shared/components/extensions/",
+        ),
+        notes=(
+            "**First decide whether the bug is Android's at all.** An API that "
+            "misbehaves the same way on desktop is `toolkit/components/extensions/`, "
+            "the WebExtensions product. `tabs`, `browserAction`, `pageAction` and "
+            "`browsingData` are reimplemented for Android in "
+            "`mobile/shared/components/extensions/`, so a wrong result from one of "
+            "them is fixed there, as `windowType` was in "
+            "`mobile/shared/components/extensions/ext-android.js`. When the API is "
+            "right but the app does the wrong thing, the call has left Gecko: "
+            "`GeckoViewTabBridge` in "
+            "`mobile/shared/modules/geckoview/GeckoViewTab.sys.mjs` hands it to the "
+            "delegates in "
+            "`mobile/android/android-components/components/browser/engine-gecko/src/main/java/mozilla/components/browser/engine/gecko/GeckoEngine.kt`, "
+            "and "
+            "`mobile/android/android-components/components/support/webextensions/src/main/java/mozilla/components/support/webextensions/WebExtensionSupport.kt` "
+            "applies it to the browser store, calling the `onNewTabOverride` that "
+            "`mobile/android/fenix/app/src/main/java/org/mozilla/fenix/FenixApplication.kt` "
+            "passes in. A fix in `WebExtensionSupport` reaches Focus and the sample "
+            "browser too.\n\n"
+            "**Installs have one dispatcher.** Every prompt during an install is "
+            "chosen in "
+            "`mobile/android/fenix/app/src/main/java/org/mozilla/fenix/extension/WebExtensionPromptFeature.kt`, "
+            "which shows android-components' dialogs from "
+            "`mobile/android/android-components/components/feature/addons/src/main/java/mozilla/components/feature/addons/ui/` "
+            "and Fenix's own progress dialog, `DownloadAddonDialogFragment`. A wrong "
+            "failure message is usually a mapping, not a string: GeckoView's install "
+            "error code becomes a `WebExtensionInstallException` in "
+            "`mobile/android/android-components/components/browser/engine-gecko/src/main/java/mozilla/components/browser/engine/gecko/webextension/GeckoWebExtensionException.kt`, "
+            "and `handleInstallationFailedRequest` picks the message by type. The "
+            "add-ons manager and an installed extension's details and removal are "
+            "the screens in "
+            "`mobile/android/fenix/app/src/main/java/org/mozilla/fenix/addons/`. An "
+            "update that needs new permissions waits in the browser store's "
+            "`pendingExtensionUpdates`, and cancelling its prompt leaves it there, so "
+            "the prompt coming back at the next update check is intended.\n\n"
+            "**Coverage**: 18 unit test classes in "
+            "`mobile/android/android-components/components/feature/addons/src/test/`, "
+            "4 in "
+            "`mobile/android/android-components/components/support/webextensions/src/test/` "
+            "(`WebExtensionSupportTest.kt` for the tab plumbing), 22 mochitests and 2 "
+            "native-messaging xpcshell tests under "
+            "`mobile/shared/components/extensions/test/`, and in Fenix 11 under "
+            "`mobile/android/fenix/app/src/test/java/org/mozilla/fenix/addons/` plus "
+            "`mobile/android/fenix/app/src/test/java/org/mozilla/fenix/extension/WebExtensionPromptFeatureTest.kt`. "
+            "The UI tests are `SettingsAddonsTest.kt`, `ExtensionPrivateBrowsingTest.kt` "
+            "and `ExtensionOptionsFilePickerTest.kt` under "
+            "`mobile/android/fenix/app/src/androidTest/java/org/mozilla/fenix/ui/`."
         ),
     ),
     # Owns the build files of the standalone Fenix, Focus and android-components builds
@@ -1319,51 +1393,6 @@ TRIAGE_SCOPE = (
             "`browser/components/aiwindow/models/` alongside this component. Triage the "
             "bug under the component it was filed in and say where the code turned out to "
             "be; do not retitle or re-scope it to match."
-        ),
-    ),
-    # The installer and the updater are triaged by the same team, so two components
-    # share a channel. Keying by product-and-component rather than by channel is what
-    # lets them, without either one having to know about the other.
-    ScopedComponent(
-        "Toolkit",
-        "Application Update",
-        "#installer-updater-bug-triage",
-        trees=(
-            "toolkit/mozapps/update/",
-            "toolkit/components/maintenanceservice/",
-        ),
-        # The maintenance service is a separate tree, and the notes send the agent there.
-        owns=(
-            "toolkit/mozapps/update/",
-            "toolkit/components/maintenanceservice/",
-        ),
-        notes=(
-            "The layers the docs above describe write **separate** logs -- "
-            "`update.log`, `update-elevated.log`, and the maintenance service's own "
-            "`maintenanceservice.log`, the last from outside this tree "
-            "(`toolkit/components/maintenanceservice/`). A reporter attaches whichever "
-            "one they found, so check which log you are reading before trusting it to "
-            "describe the failure, and say which layer you localized to: a status code "
-            "from the updater binary is not a bug in the service that invoked it."
-        ),
-    ),
-    ScopedComponent(
-        "Firefox",
-        "Installer",
-        "#installer-updater-bug-triage",
-        trees=("browser/installer/",),
-        owns=("browser/installer/",),
-        notes=(
-            "The docs above list the installers; the triage question is which one the "
-            "reporter ran, because they share almost no code. Note also that not all of "
-            "it is NSIS: the stub's progress UI is HTML driven by JS in "
-            "`browser/installer/windows/nsis/content/`, so a bug about that screen's "
-            "text, layout, or high-contrast handling is localized there rather than in a "
-            "`.nsi`. Coverage is thin and specific: one xpcshell test drives the "
-            "**stub** only, and nothing exercises the full installer or the uninstaller. "
-            "So for most Installer bugs an empty `relevant_tests` is the correct answer; "
-            "say the area is uncovered rather than leaving the reader to wonder whether "
-            "you looked."
         ),
     ),
     # Password Manager and about:logins are triaged by the same team, and about:logins is a
@@ -2816,6 +2845,394 @@ TRIAGE_SCOPE = (
             "listing. There are no jest tests."
         ),
     ),
+    ScopedComponent(
+        "Firefox",
+        "Tabbed Browser",
+        "#tabbrowser-triage-bots",
+        trees=(
+            "browser/components/tabbrowser/",
+            "browser/components/tabnotes/",
+            "browser/components/tabunloader/",
+        ),
+        owns=(
+            "browser/components/tabbrowser/",
+            "browser/components/tabnotes/",
+            "browser/components/tabunloader/",
+        ),
+        notes=(
+            "**Vertical and horizontal tabs are one strip.** `sidebar.verticalTabs` "
+            "(off by default) reorients the same "
+            "`browser/components/tabbrowser/content/tabs.mjs` element rather than "
+            "swapping in another, and much of what differs is selectors in "
+            "`browser/themes/shared/tabbrowser/tabs.css`, which `moz.build` gives to "
+            "`Firefox :: Theme`. So a bug seen only with vertical tabs is usually a "
+            "branch or a selector in a shared file. The launcher beside the strip is "
+            "`Firefox :: Sidebar`; do not re-scope the bug there for the orientation "
+            "alone.\n\n"
+            "**Tab groups and split view are their own components, but most of their "
+            "behavior is in this one's files.** Creating, moving and dissolving either "
+            "runs through `browser/components/tabbrowser/Tabbrowser.sys.mjs`, "
+            "`browser/components/tabbrowser/content/drag-and-drop.js` and "
+            "`browser/components/tabbrowser/content/tab-context-menu.js`. Both "
+            "components' guidance ships alongside this one. Name the component by the "
+            "feature the reporter was using, not by the file the fix lands in.\n\n"
+            "**What a restart brings back is Session Restore.** Which tabs reopen, in "
+            "what order and with what history is `browser/components/sessionstore/` "
+            "(`Firefox :: Session Restore` in `moz.build`), even when the symptom shows "
+            "up in the tab strip.\n\n"
+            "**Tab notes are off by default and split across two directories.** "
+            "`browser.tabs.notes.enabled` is false in `browser/app/profile/firefox.js`, "
+            "so establish how the reporter has them on before reading anything. "
+            "Notes are stored and looked up by the page's canonical URL in "
+            "`browser/components/tabnotes/`; the menu that edits one is "
+            "`browser/components/tabbrowser/content/tabnote-menu.js`.\n\n"
+            "**Coverage is heavy, so an empty `relevant_tests` is almost always wrong "
+            "here**, but the manifest matters as much as the file. 205 tests in "
+            "`browser/components/tabbrowser/test/browser/tabs/`, of which 115 carry "
+            '`tags = "vertical-tabs"` in its `browser.toml`. CI runs exactly those '
+            "again with `sidebar.verticalTabs=true` (the `vertical-tabs` variant in "
+            "`taskcluster/test_configs/variants.yml`), so a vertical-tabs bug is "
+            "covered only by a tagged test. Beside it are the dragdrop, statuspanel and "
+            "tabMediaIndicator suites, and `moz.build` also gives this component "
+            "`browser/base/content/test/browser-tabPrompts/` and "
+            "`browser/base/content/test/browser-tabcrashed/`."
+        ),
+        related=(
+            "Firefox :: Tabbed Browser: Tab Groups",
+            "Firefox :: Tabbed Browser: Split View",
+        ),
+    ),
+    ScopedComponent(
+        "Firefox",
+        "Tabbed Browser: Tab Groups",
+        "#tabbrowser-triage-bots",
+        trees=(
+            "browser/components/tabbrowser/content/tabgroup.mjs",
+            "browser/components/tabbrowser/content/tabgroup-menu.js",
+            "browser/components/tabbrowser/content/tab-groups-list.mjs",
+            "browser/components/tabbrowser/GroupsList.sys.mjs",
+            "browser/components/tabbrowser/SmartTabGrouping.sys.mjs",
+        ),
+        # The four files `moz.build` gives this component. Smart grouping stays under
+        # Tabbed Browser's `**` there, so it is described here but not claimed.
+        owns=(
+            "browser/components/tabbrowser/content/tabgroup.mjs",
+            "browser/components/tabbrowser/content/tabgroup-menu.js",
+            "browser/components/tabbrowser/content/tab-groups-list.mjs",
+            "browser/components/tabbrowser/GroupsList.sys.mjs",
+        ),
+        notes=(
+            "**Two lists of groups are live, and they are different code.** The List "
+            "All Tabs menu builds its groups section with `GroupsPanel` from "
+            "`browser/components/tabbrowser/GroupsList.sys.mjs`, driven by "
+            "`browser/components/tabbrowser/content/browser-allTabsMenu.js`. The app "
+            "menu and the tab groups toolbar button render the lit `<tab-groups-list>` "
+            "from `browser/components/tabbrowser/content/tab-groups-list.mjs`, which "
+            "Smart Window reuses. `browser/app/profile/firefox.js` notes that groups "
+            "are moving out of the List All Tabs menu (bug 2052293), so establish which "
+            "list the reporter means before reading either.\n\n"
+            "**The suggest button is gated before it is broken.** Smart grouping "
+            "suggestions show only when `smartTabGroupsEnabled` in "
+            "`browser/components/tabbrowser/content/tabgroup-menu.js` holds: an app "
+            "locale starting with `en`, a non-private window, `browser.ml.enable`, "
+            "`browser.tabs.groups.smart.enabled`, and the user's "
+            "`browser.tabs.groups.smart.userEnabled`, which an enterprise policy can "
+            "lock off. A missing button in another locale or a private window is "
+            "expected. The model side is "
+            "`browser/components/tabbrowser/SmartTabGrouping.sys.mjs` over "
+            "`toolkit/components/ml/`, and `moz.build` files that module under "
+            "`Firefox :: Tabbed Browser`. Smart Window's automatic grouping "
+            "(`browser.smartwindow.autoTabGrouping.*`) calls the same module but is "
+            "`Core :: Machine Learning: Frontend`.\n\n"
+            "**Saved and closed groups are Session Restore.** A group the user saved "
+            "or closed is session state, typed in "
+            "`browser/components/sessionstore/TabGroupState.sys.mjs` and kept by "
+            "`browser/components/sessionstore/SessionStore.sys.mjs`, so a group that "
+            "will not reopen, reopens without its tabs, or comes back wrong after a "
+            "restart localizes there (`Firefox :: Session Restore`) rather than in the "
+            "group element.\n\n"
+            "**Coverage is good, so an empty `relevant_tests` is usually wrong.** 10 "
+            "tests named for groups in "
+            "`browser/components/tabbrowser/test/browser/tabs/`, sharing "
+            "`browser/components/tabbrowser/test/TabGroupTestUtils.sys.mjs`, but 28 "
+            "tests there call `addTabGroup`, so grep for it before concluding nothing "
+            "covers a path. Smart grouping has 7 browser tests in "
+            "`browser/components/tabbrowser/test/browser/smarttabgrouping/` and 6 "
+            "xpcshell tests in "
+            "`browser/components/tabbrowser/test/xpcshell/smarttabgrouping/`."
+        ),
+        related=("Firefox :: Tabbed Browser",),
+    ),
+    ScopedComponent(
+        "Firefox",
+        "Tabbed Browser: Split View",
+        "#tabbrowser-triage-bots",
+        trees=(
+            "browser/components/tabbrowser/content/tabsplitview.mjs",
+            "browser/components/tabbrowser/content/split-view-footer.js",
+            "browser/components/tabbrowser/content/opentabs.html",
+            "browser/components/tabbrowser/content/opentabs.css",
+            "browser/components/tabbrowser/content/opentabs-splitview.mjs",
+            "browser/components/tabbrowser/content/opentabs-splitview.css",
+        ),
+        # `moz.build` gives this component no files at all, leaving them to Tabbed
+        # Browser's `**`. These are the ones only split view loads: the wrapper, the
+        # footer, and about:opentabs, which is the picker shown in an empty pane.
+        owns=(
+            "browser/components/tabbrowser/content/tabsplitview.mjs",
+            "browser/components/tabbrowser/content/split-view-footer.js",
+            "browser/components/tabbrowser/content/opentabs.html",
+            "browser/components/tabbrowser/content/opentabs.css",
+            "browser/components/tabbrowser/content/opentabs-splitview.mjs",
+            "browser/components/tabbrowser/content/opentabs-splitview.css",
+        ),
+        # Everything above is under `content/`, which registers no docs of its own; the
+        # tabbrowser docs are where split view's events are described.
+        doc_trees=("browser/components/tabbrowser/docs/",),
+        notes=(
+            "**The files above are the edges of the feature, not its middle.** "
+            "Creating, separating and moving a split view are methods on "
+            "`browser/components/tabbrowser/Tabbrowser.sys.mjs` (`addTabSplitView`, "
+            "`showSplitViewPanels`, `moveTabToSplitView`, `adoptSplitView`), and the "
+            "strip, drag-and-drop and tab context menu each handle it in their own "
+            "Tabbed Browser file. The panes themselves are toolkit's `<tabpanels>` in "
+            "`toolkit/content/widgets/tabbox.js`, which creates the splitter and "
+            "tracks resizing, styled by "
+            "`browser/themes/shared/tabbrowser/content-area.css`. So a bug seen only in "
+            "split view is usually a branch in a shared file, and a pane sized or "
+            "drawn wrong is the widget or the CSS -- still this component's bug.\n\n"
+            "**about:opentabs is the empty pane.** A new split view opens its second "
+            "tab there, and the list it shows is built by "
+            "`browser/components/tabbrowser/content/opentabs-splitview.mjs` from "
+            "Firefox View's `browser/components/firefoxview/OpenTabs.sys.mjs`. A "
+            "picker that renders wrong is this component; one listing the wrong tabs "
+            "may be that shared module.\n\n"
+            "**Expected states that get filed as bugs.** Pinned tabs cannot join a "
+            "split view: `addTabSplitView` drops them and creates nothing if none are "
+            "left, and the keyboard command refuses a pinned, hidden or already-split "
+            "tab outright. A split view that does not come back after a restart is "
+            "`browser/components/sessionstore/` (`Firefox :: Session Restore`), and a "
+            "tab's `splitViewId` is the WebExtensions API in "
+            "`browser/components/extensions/parent/ext-tabs.js`.\n\n"
+            "**Coverage is good, so an empty `relevant_tests` is usually wrong.** 15 "
+            "`browser_tab_splitview*.js` and `browser_replacewithwindow_splitview.js` "
+            "in `browser/components/tabbrowser/test/browser/tabs/`, 3 drag tests in "
+            "`browser/components/tabbrowser/test/browser/dragdrop/`, and 3 "
+            "`browser_splitview_*` restore tests in "
+            "`browser/components/sessionstore/test/`."
+        ),
+        related=("Firefox :: Tabbed Browser",),
+    ),
+    ScopedComponent(
+        "Toolkit",
+        "Picture-in-Picture",
+        "#pip-triage",
+        trees=(
+            "browser/components/pictureinpicture/",
+            "browser/extensions/pictureinpicture/",
+            "toolkit/actors/PictureInPictureChild.sys.mjs",
+            "toolkit/components/pictureinpicture/",
+        ),
+        owns=(
+            "browser/components/pictureinpicture/",
+            "browser/extensions/pictureinpicture/",
+            "toolkit/actors/PictureInPictureChild.sys.mjs",
+            "toolkit/components/pictureinpicture/",
+        ),
+        notes=(
+            '**The settings checkbox is not the master switch.** "Use '
+            'Picture-in-Picture" in Settings is '
+            "`media.videocontrols.picture-in-picture.video-toggle.enabled`, which only "
+            "hides the toggle on videos. The feature itself is "
+            "`media.videocontrols.picture-in-picture.enabled`, and the urlbar button "
+            "and opening PiP on tab switch have their own prefs "
+            "(`media.videocontrols.picture-in-picture.urlbar-button.enabled`, "
+            "`media.videocontrols.picture-in-picture.enable-when-switching-tabs.enabled`), "
+            'so "PiP still appears with the checkbox off" is which entry point the '
+            "reporter means, not a pref that failed to apply (bug 2033786 is the open "
+            "auto-PiP case). A toggle missing on one site is often the page setting "
+            "`disablePictureInPicture`, which is respected while "
+            "`media.videocontrols.picture-in-picture.respect-disablePictureInPicture` "
+            "is true.\n\n"
+            "**Per-site symptoms are usually a site wrapper, not toolkit.** The generic "
+            "player only mirrors WebVTT `textTracks`, so captions a site draws in its "
+            "own DOM appear only through a wrapper's `setCaptionContainerObserver`. "
+            '"Captions missing on site X" with no entry in '
+            "`browser/extensions/pictureinpicture/data/picture_in_picture_overrides.js` "
+            "is therefore a request for a new wrapper, and with an entry it is the "
+            "site's markup changing under the wrapper in "
+            "`browser/extensions/pictureinpicture/video-wrappers/`; about 1 in 9 of this "
+            "year's bugs are this. The same holds for the urlbar button: wrappers can "
+            "veto it per video through `isUrlbarToggleEligible` (bug 2041113 added it "
+            "for YouTube previews), so a button that shows or hides wrongly on one site "
+            "starts in its wrapper.\n\n"
+            "**Two other features share the name.** Page-initiated "
+            "`HTMLVideoElement.requestPictureInPicture()` goes through "
+            "`dom/media/PictureInPictureService.cpp` (`Core :: Audio/Video`) into "
+            "`browser/components/pictureinpicture/DesktopPictureInPictureProvider.sys.mjs` "
+            "and then the same player window, so it is this component once it reaches "
+            "the provider. Document Picture-in-Picture "
+            "(`documentPictureInPicture.requestWindow()`, `dom/documentpip/`) is "
+            "`Core :: DOM: Core & HTML` and opens an arbitrary document rather than this "
+            "player, though its bugs are often filed here.\n\n"
+            "**Toolkit coverage is heavy, wrapper coverage is not.** 85 `browser_*.js` "
+            "tests in `toolkit/components/pictureinpicture/tests/` mean an empty "
+            "`relevant_tests` is almost always wrong for the toggle, player or actor. "
+            "Wrappers have only "
+            "`browser/extensions/pictureinpicture/tests/browser/browser_mock_wrapper.js`, "
+            "so no automated test covers a specific site."
+        ),
+    ),
+    ScopedComponent(
+        "Firefox",
+        "Screenshots",
+        "#screenshots-triage",
+        trees=(
+            "browser/actors/ScreenshotsComponentChild.sys.mjs",
+            "browser/components/screenshots/",
+        ),
+        owns=(
+            "browser/actors/ScreenshotsComponentChild.sys.mjs",
+            "browser/components/screenshots/",
+        ),
+        notes=(
+            "Neither path registers a `SPHINX_TREES`, so there is no source doc to fall "
+            "back on and the tree is the only reference.\n\n"
+            "**The selection overlay is shared with Mini Window.** "
+            "`browser/components/screenshots/ScreenshotsSelectionModes.sys.mjs` defines "
+            "a `SCREENSHOTS` and a `MINI_WINDOW` mode, and `toggle`/`start` in "
+            "`browser/components/screenshots/ScreenshotsUtils.sys.mjs` hand a showing "
+            "overlay from one mode to the other. So a bug in selecting or drawing a "
+            "region that reproduces from the mini-window entry point is still this "
+            "component, while what happens once a mini-window region is chosen is "
+            "`browser/components/miniwindow/` (`Firefox :: Mini Window`). DevTools' "
+            "`devtools/server/actors/utils/capture-screenshot.js` imports "
+            "`clampDimensionsIfNeeded` from the same module, so a change to the size "
+            "limits also changes `:screenshot`, but DevTools screenshot bugs are "
+            "otherwise DevTools'.\n\n"
+            "**The saved image is a second render, not the overlay.** `createCanvas` "
+            "re-renders the region in the parent with `drawSnapshot`, in tiles of "
+            "`MAX_SNAPSHOT_DIMENSION` (1024px), so a saved file that differs from the "
+            "preview (bug 2020694 captures hover state the preview did not show) "
+            "localizes to the capture path rather than the overlay. Two expected states "
+            "get filed as bugs: a region past `MAX_CAPTURE_DIMENSION` or "
+            "`MAX_CAPTURE_AREA` is cropped by `cropScreenshotRectIfNeeded` with a "
+            '"too large" alert, and "Save full page" only measures the top-level '
+            "document's scroll, so a page that scrolls an inner element, like "
+            "about:preferences, captures only the visible area (bug 1643719).\n\n"
+            "**Saving is `browser/components/screenshots/fileHelpers.mjs`, and it leans "
+            "on platform pieces.** 4 of this year's 25 defects are filenames: "
+            "`getFilename` clips the name against Windows' 259-character `MAX_PATH` "
+            "relative to the download directory at save time, which stops holding once "
+            "the file is moved somewhere deeper (bugs 2072382 and 2076588 are open). A "
+            'Download button that does nothing with "Always ask you where to save '
+            'files" on is `promiseTargetFile` failing in the file picker, and bug '
+            "2077403 turned out to be the file-picker bug 2077390, so check the Browser "
+            "Console error before localizing it here. The save location comes from "
+            "`browser.screenshots.folderList`, whose default of 4 follows the downloads "
+            "setting.\n\n"
+            "**Coverage is good, so an empty `relevant_tests` is usually wrong.** 31 "
+            "`browser_*.js` tests in `browser/components/screenshots/tests/browser/`, "
+            "run twice: `browser.toml` as is and `browserSidebarRevamp.toml` with "
+            "`sidebar.revamp=true`, so cite the manifest that matches the bug. Mini "
+            "Window's region entry is tested from its own "
+            "`browser/components/miniwindow/test/browser/`. "
+            "`browser_screenshots_splitview.js` and `browser_keyboard_tests.js` have had "
+            "intermittents this year, so a failure there is not by itself evidence for "
+            "a bug."
+        ),
+    ),
+    ScopedComponent(
+        "Firefox",
+        "Enterprise Policies",
+        "#enterprise-policies-triage",
+        trees=(
+            "browser/components/enterprisepolicies/",
+            "toolkit/components/enterprisepolicies/",
+        ),
+        owns=(
+            "browser/components/enterprisepolicies/",
+            "toolkit/components/enterprisepolicies/",
+        ),
+        notes=(
+            "For what a policy accepts, the source of truth is "
+            "`browser/components/enterprisepolicies/schemas/policies-schema.json`; for "
+            "what it does, see its entry in `Policies.sys.mjs`. Each policy's schema "
+            "entry also records the version it was added in for Firefox, ESR and "
+            "Firefox Enterprise (`x-compatibility`, with notes such as platform "
+            "limits).\n\n"
+            "**Decide first whether the policy or the feature is at fault.** Most "
+            "policies in `browser/components/enterprisepolicies/Policies.sys.mjs` only "
+            "set or lock prefs (`setAndLockPref`, `PoliciesUtils.setDefaultPref`) or "
+            "block an about: page, and the feature reading that pref belongs to "
+            "another component. If the policy writes the pref it should and the "
+            "feature ignores it, recommend moving the bug to the feature's component. "
+            "Only a wrong or missing pref, a bad schema or a callback timing problem "
+            "is this component's.\n\n"
+            "**A dropped policy shows on the Errors tab, except a deprecated one, "
+            "which is only logged when `browser.policies.loglevel` is raised.** "
+            "`_activatePolicies` in "
+            "`toolkit/components/enterprisepolicies/EnterprisePoliciesParent.sys.mjs` "
+            "skips a policy name the schema does not know, parameters that fail schema "
+            "validation or the policy's own `validate`, and a name still in the schema "
+            "but no longer implemented (a deprecated policy). The first three appear "
+            "on the about:policies Errors tab, as does an exception thrown by a "
+            "policy's callback; a deprecated policy leaves only an info line in the "
+            "log, which also shows on the Errors tab once the log level is raised. A "
+            "malformed `policies.json` also shows on the Errors tab, as an "
+            "`Error parsing JSON file` row with no policy name. If it is the only "
+            "source, the provider fails, no policy applies and the Active tab says the "
+            "service is inactive. If Group Policy or a macOS profile also sets "
+            "policies, Firefox uses those and drops the broken file, so only the "
+            "JSON policies disappear. Ask for the about:policies Errors tab, and the "
+            "Browser Console with `browser.policies.loglevel` raised and Firefox "
+            "restarted (policies load at startup), before blaming the policy's "
+            "code.\n\n"
+            "**Where the policies came from matters.** `_buildProvider` puts every "
+            "source into one `CombinedProvider`: a `policies.json` file, then Windows "
+            "Group Policy or macOS configuration profiles (the last two only with "
+            "`MOZ_SYSTEM_POLICIES`). The later source wins by top-level policy name "
+            "only, so a policy set in both places is taken entirely from Group Policy "
+            "or the profile, with nothing merged from the JSON file. On macOS, "
+            "policies from the user's own preferences or a user-scope profile rank "
+            "below all of those, and are dropped entirely when "
+            "`DisableMacOSUserPolicies` is true. On Linux the JSON file is "
+            "`/etc/firefox/policies/policies.json` when it exists, for Mozilla's "
+            "builds and distribution packages alike; otherwise it is "
+            "`distribution/policies.json` in the install directory. A Linux report of "
+            "a policy not applying is often an edit to the file Firefox is not "
+            "reading. Group Policy values arrive as registry types, so a boolean can "
+            "be `1`. Establish the mechanism and the Firefox version (check the "
+            "policy's `x-compatibility`: ESR and Firefox Enterprise can get a policy "
+            "at a different version from release) before localizing.\n\n"
+            "**Timing bugs look like policy bugs.** Each policy runs in one or more of "
+            "`onBeforeAddons`, `onProfileAfterChange`, `onBeforeUIStartup` and "
+            "`onAllWindowsRestored`. Plain Firefox reads policies only at startup, so "
+            "needing a restart after changing one is expected and is not a bug. A "
+            "setting that the user can briefly change is often a callback in the "
+            "wrong phase. Only Firefox Enterprise reads `x-restart-required`, so it "
+            "can be ignored.\n\n"
+            "**Firefox Enterprise is not this tree.** If the reporter's browser is "
+            "managed from the Firefox Enterprise Admin Console, the bug belongs in "
+            "`Enterprise Products :: Firefox`, and its client code lives in the "
+            "`mozilla/enterprise-firefox` fork, not in this checkout. Say so instead "
+            "of localizing it into the upstream policy engine.\n\n"
+            "**Coverage is per policy, but the file names are only close to the policy "
+            "names.** Browser tests are "
+            "`browser/components/enterprisepolicies/tests/browser/browser_policy_*.js`, "
+            "some in a subdirectory of their own, and xpcshell tests are "
+            "`tests/xpcshell/test_*.js` beside them. The policy "
+            "name is lowercased and sometimes split or shortened "
+            "(`browser_policy_app_auto_update.js`, `test_appupdatepin.js`), so list "
+            "the directories and search them instead of guessing a file name. Broken "
+            "JSON, Group Policy and source precedence are tested in "
+            "`toolkit/components/enterprisepolicies/tests/`; schema validation, the "
+            "macOS parser and the schema's metadata (`test_policies_schema.js`) are in "
+            "the browser `tests/xpcshell/`. Many policies have no "
+            "dedicated test. When one has none, say so in `relevant_tests` rather than "
+            "citing a neighbor."
+        ),
+    ),
     # The three buckets, which are where a filing lands when the reporter could not pick
     # a component. Grouped at the end rather than beside a related area because they are
     # not an area: they route to one channel for the people who work the unowned queue.
@@ -2882,6 +3299,33 @@ TRIAGE_SCOPE = (
 # that `notify.py` keeps one flat mapping to look up.
 SLACK_CHANNELS = {c.key: c.channel for c in TRIAGE_SCOPE}
 
+
+# JSON has no comments, so the warning is a key.
+SCOPE_JSON_COMMENT = (
+    "Generated from TRIAGE_SCOPE in "
+    "agents/frontend-triage/hackbot_agents/frontend_triage/config.py. Do not edit "
+    "this file directly: add or change the ScopedComponent there and regenerate, as "
+    "described under 'Adding a triage component' in agents/frontend-triage/README.md."
+)
+
+
+def scope_json(scope: tuple[ScopedComponent, ...] = TRIAGE_SCOPE) -> str:
+    """The routing half of `scope`, as committed to `scope.json`.
+
+    bugbot fetches that file to decide which components it sends here, so a component
+    is added in one place and the two lists cannot drift. `notes` and the trees stay
+    out: they are prompt material, and nothing outside this agent reads them.
+    """
+    entries = [
+        {"product": c.product, "component": c.component, "channel": c.channel}
+        for c in scope
+    ]
+    return (
+        json.dumps({"_comment": SCOPE_JSON_COMMENT, "components": entries}, indent=2)
+        + "\n"
+    )
+
+
 _SCOPE_BY_KEY = {c.key: c for c in TRIAGE_SCOPE}
 
 
@@ -2893,7 +3337,7 @@ def guidance_for(
     **Every** component for one we do not triage, or one the caller could not determine.
     `rules/scoping.md` puts an unlisted component in scope, so guessing would leave those
     runs with less than they have today; failing open costs only the notes, which are now
-    a few kilobytes rather than the whole of the deleted `rules/areas/`.
+    about 150 KB rather than the whole of the deleted `rules/areas/`.
     """
     entry = _SCOPE_BY_KEY.get(
         f"{(product or '').strip()} :: {(component or '').strip()}"

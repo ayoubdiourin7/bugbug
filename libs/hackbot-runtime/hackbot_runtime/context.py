@@ -23,6 +23,7 @@ from pydantic import Field, PrivateAttr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from hackbot_runtime import artifacts, changes
+from hackbot_runtime.actions import github
 from hackbot_runtime.actions.phabricator import (
     PATCH_ACTION_TYPES,
     SUBMIT_PATCH_ACTION_TYPE,
@@ -53,7 +54,11 @@ def _default_run_id() -> str:
 
 def _wip_commit_message(actions: list[dict]) -> str:
     """The patch title, else the try push title, for the agent's uncommitted work."""
-    for action_type in (SUBMIT_PATCH_ACTION_TYPE, TRY_PUSH_ACTION_TYPE):
+    for action_type in (
+        SUBMIT_PATCH_ACTION_TYPE,
+        github.SUBMIT_PATCH_ACTION_TYPE,
+        TRY_PUSH_ACTION_TYPE,
+    ):
         for action in actions:
             if action["type"] == action_type and action["params"]["title"]:
                 return action["params"]["title"]
@@ -80,12 +85,20 @@ class HackbotContext(BaseSettings):
     # at a host-mounted dir; the default stays relative so it does not bake a
     # host path into the container.
     artifacts_dir: Path = Path("artifacts")
+    # Set on a run started by another run's `agents.start_run` action.
+    parent_run_id: str | None = None
+    # Signed download URLs for the parent's artifacts, by key. Unset locally,
+    # where the parent's artifacts are read from `artifacts_dir` instead.
+    parent_artifacts: dict[str, str] | None = None
+    # The runner this run executes on, from the agent's [[deploy.runner]]
+    # list: what the request asked for, "default" otherwise.
+    runner: Annotated[str, Field(validation_alias="HACKBOT_RUNNER")] = "default"
 
     model_config = SettingsConfigDict(extra="ignore")
 
     # Capability declarations from hackbot.toml (not env); attached after
     # construction via from_config()/from_config_obj().
-    _config: HackbotConfig = PrivateAttr(default_factory=HackbotConfig)
+    _config: HackbotConfig = PrivateAttr()
     # The commit the source checkout started from, recorded when source_repo is
     # prepared. Stays None for agents that never touch source, which is how
     # publish_changes() knows there are no changes to collect.
@@ -100,14 +113,15 @@ class HackbotContext(BaseSettings):
     # prepared exactly once and a conflicting re-prepare is caught.
     _repo_path: Path | None = PrivateAttr(default=None)
     _prepared_ref: str | None = PrivateAttr(default=None)
+    _parent_artifacts_dir: Path | None = PrivateAttr(default=None)
 
     @classmethod
-    def from_config(cls, config_path: Path) -> "HackbotContext":
+    def from_config(cls, config_path: Path) -> HackbotContext:
         """Build from ``hackbot.toml`` at ``config_path`` plus env-derived fields."""
         return cls.from_config_obj(load_config(config_path))
 
     @classmethod
-    def from_config_obj(cls, config: HackbotConfig) -> "HackbotContext":
+    def from_config_obj(cls, config: HackbotConfig) -> HackbotContext:
         """Build from an already-parsed config plus env-derived fields."""
         obj = cls()
         obj._config = config
@@ -198,7 +212,7 @@ class HackbotContext(BaseSettings):
         return self._repo_path
 
     @cached_property
-    def firefox(self) -> "FirefoxContext":
+    def firefox(self) -> FirefoxContext:
         """Firefox build paths derived from the prepared source checkout.
 
         Importing ``agent_tools.firefox`` lazily keeps the base runtime free of
@@ -247,6 +261,22 @@ class HackbotContext(BaseSettings):
         """
         return Path(tempfile.mkdtemp(prefix=f"hackbot-{self.run_id}-")) / "agent.log"
 
+    def fetch_parent_artifacts(self) -> None:
+        """Make the parent run's artifacts available; called by the runtime."""
+        if self.parent_artifacts is None:
+            self._parent_artifacts_dir = self.artifacts_dir / self.parent_run_id
+            return
+        dest = Path(tempfile.mkdtemp(prefix=f"hackbot-{self.parent_run_id}-"))
+        artifacts.download_all(self.parent_artifacts, dest)
+        self._parent_artifacts_dir = dest
+
+    @property
+    def parent_artifacts_dir(self) -> Path:
+        """The parent run's artifacts, under the keys it published them with."""
+        if self._parent_artifacts_dir is None:
+            raise RuntimeError("this run was not started by another run")
+        return self._parent_artifacts_dir
+
     @cached_property
     def actions(self) -> ActionsRecorder:
         return ActionsRecorder(self.uploader, artifacts_dir=self.run_artifacts_dir)
@@ -282,6 +312,7 @@ class HackbotContext(BaseSettings):
         meta_key: str = "changes/changes.json",
         phabricator_diff_key: str = "changes/phabricator_diff.json",
         try_push_key: str = "changes/try_push.json",
+        github_commit_key: str = "changes/github_commit.json",
     ) -> str | None:
         """Collect the agent's source-tree changes and publish them as artifacts."""
         if self._source_base is None:
@@ -311,6 +342,16 @@ class HackbotContext(BaseSettings):
             )
             if diff_payload is not None:
                 self.publish_json(phabricator_diff_key, diff_payload)
+
+        if recorded_types & github.PATCH_ACTION_TYPES:
+            # From the published base, like the try push: the commit is created
+            # on GitHub on top of it, so it has to be a commit the repository
+            # already has.
+            github_payload = changes.build_github_commit(
+                self.repo_path, self._published_base, self._config.source.repo_url
+            )
+            if github_payload is not None:
+                self.publish_json(github_commit_key, github_payload)
 
         if recorded_types & TRY_ACTION_TYPES:
             # From the *published* base, not `_source_base`: Lando has to

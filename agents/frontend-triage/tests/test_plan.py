@@ -7,6 +7,8 @@ with nobody in between, so it is covered as closely as the hooks are.
 import re
 from pathlib import Path
 
+from claude_agent_sdk import ClaudeAgentOptions
+from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
 from hackbot_agents.frontend_triage.agent import (
     load_system_prompt,
     may_apply_unattended,
@@ -17,12 +19,14 @@ from hackbot_agents.frontend_triage.agent import (
     parse_severity,
     parse_severity_assessment,
     render_scope,
+    write_system_prompt,
 )
 from hackbot_agents.frontend_triage.config import (
     TRIAGE_SCOPE,
     ScopedComponent,
     guidance_for,
     owners_for_path,
+    scope_json,
 )
 
 
@@ -43,7 +47,7 @@ def test_the_system_prompt_renders():
     # The component list reaches the prompt as full routing keys, since a bare component
     # name would not say which product it belongs to.
     assert "Firefox :: New Tab Page" in prompt
-    assert "Toolkit :: Application Update" in prompt
+    assert "Toolkit :: Password Manager" in prompt
 
 
 def test_the_scope_lists_every_component_in_registry_order():
@@ -51,13 +55,13 @@ def test_the_scope_lists_every_component_in_registry_order():
     # the rendering when TRIAGE_SCOPE changes.
     scope = (
         ScopedComponent("Firefox", "New Tab Page", "#one", trees=("browser/",)),
-        ScopedComponent("Toolkit", "Application Update", "#two", trees=("toolkit/",)),
+        ScopedComponent("Toolkit", "Password Manager", "#two", trees=("toolkit/",)),
         ScopedComponent("Firefox", "Theme", "#one", trees=("browser/",)),
     )
     rendered = render_scope(scope)
     assert rendered.startswith(
         "- **Firefox :: New Tab Page**\n"
-        "- **Toolkit :: Application Update**\n"
+        "- **Toolkit :: Password Manager**\n"
         "- **Firefox :: Theme**\n"
     )
     # Routing is notify.py's decision, and the agent has no tool to act on it.
@@ -92,10 +96,21 @@ def test_every_related_component_resolves():
             assert related in keys, f"{entry.key} -> {related}"
 
 
+def test_scope_json_matches_the_registry():
+    # bugbot fetches this file from master to pick what it sends here, so a stale copy
+    # either sends a component nobody is told about or never sends a new one.
+    committed = Path(__file__).parent.parent / "scope.json"
+    assert committed.read_text() == scope_json(), (
+        "scope.json is stale; regenerate it with: uv run python -c "
+        '"from hackbot_agents.frontend_triage.config import scope_json; '
+        "print(scope_json(), end='')\" > scope.json"
+    )
+
+
 def test_an_unknown_component_gets_every_component():
     # `rules/scoping.md` puts an unlisted component in scope, so guessing one component
     # for it would leave the run with less than it has today. Failing open costs the
-    # notes, which are a few kilobytes now, and nothing else.
+    # notes, which are about 150 KB now, and nothing else.
     assert guidance_for("Firefox", "Graphics") == TRIAGE_SCOPE
     assert guidance_for(None, None) == TRIAGE_SCOPE
 
@@ -106,12 +121,26 @@ def test_only_the_matching_component_reaches_the_prompt():
     prompt = load_system_prompt(
         Path("rules"), "", guidance_for("Firefox", "New Tab Page"), ()
     )
-    assert "stub and the full installer" not in prompt
-    assert "State lives in the service" not in prompt
+    # Checked against the Sidebar prompt too, so the string can't go stale unnoticed.
+    sidebar = "Two sidebars ship at once"
+    assert sidebar in load_system_prompt(
+        Path("rules"), "", guidance_for("Firefox", "Sidebar"), ()
+    )
+    assert sidebar not in prompt
     # ...while the index still names every component, so a mislocalized bug is
     # recognisable as one.
     for entry in TRIAGE_SCOPE:
         assert f"**{entry.key}**" in prompt, entry.key
+
+
+def test_a_long_prompt_goes_to_the_cli_as_a_file(tmp_path):
+    # Linux allows 128 KiB for one argv string, and the fallback prompt is past that.
+    # Inline, the CLI never started (bug 7289 on GitHub).
+    system_prompt = write_system_prompt("x" * 200_000, tmp_path)
+    options = ClaudeAgentOptions(system_prompt=system_prompt, cli_path="claude")
+    command = SubprocessCLITransport("", options)._build_command()
+    assert "--system-prompt-file" in command
+    assert max(len(arg.encode()) for arg in command) < 128 * 1024
 
 
 def test_a_nested_owner_wins_over_the_component_that_contains_it():
@@ -128,9 +157,6 @@ def test_a_nested_owner_wins_over_the_component_that_contains_it():
         o.component
         for o in owners_for_path(f"{fenix}/home/toolbar/HomeToolbarComposable.kt")
     ] == ["Toolbar"]
-    assert [
-        o.component for o in owners_for_path("browser/installer/windows/nsis/stub.nsi")
-    ] == ["Installer"]
 
 
 def test_a_path_no_component_owns_belongs_to_no_component():

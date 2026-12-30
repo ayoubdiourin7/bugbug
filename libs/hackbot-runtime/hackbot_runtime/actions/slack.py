@@ -7,7 +7,7 @@ during the run, so a notification gets the same properties as every other
 action: it is visible in the UI before it lands, it is applied at most once
 (an already-applied row is never reposted, so a redelivered completion event
 cannot double-post), and its text may reference an earlier action's apply-time
-result through ``{{actions.<ref>.<field>}}`` -- e.g. the URL of a bug comment
+result through ``{{actions.<action_id>.<field>}}`` -- e.g. the URL of a bug comment
 this run posted.
 """
 
@@ -16,9 +16,10 @@ from typing import Annotated
 from agent_tools.registry import ToolError, tool, tools_in
 from pydantic import Field
 
-from hackbot_runtime.actions.recorder import ActionsRecorder, confirmation
+from hackbot_runtime.actions.recorder import ActionHook, ActionsRecorder, confirmation
 
 ACTION_TYPE = "slack.post_message"
+REPLY_ACTION_TYPE = "slack.reply"
 HACKBOT_UI_URL = "https://hackbot.moz.tools"
 
 
@@ -85,7 +86,6 @@ def record_message(
     text: str | None = None,
     blocks: list[dict] | None = None,
     *,
-    ref: str | None = None,
     unfurl: bool = False,
 ) -> dict:
     """Record a notification the agent was never asked to decide on.
@@ -96,7 +96,43 @@ def record_message(
     ``unfurl`` turns Slack's previews back on, recorded as its link and media
     flags separately.
     """
-    return recorder.record(ACTION_TYPE, _params(channel, text, blocks, unfurl), ref=ref)
+    return recorder.record(ACTION_TYPE, _params(channel, text, blocks, unfurl))
+
+
+def reply_in_thread(channel: str, thread_ts: str) -> ActionHook:
+    """A hook that sends a run's ``slack.reply`` actions to one thread."""
+
+    def hook(action: dict) -> None:
+        action["params"].update(channel=channel, thread_ts=thread_ts)
+
+    return hook
+
+
+@tool
+async def reply(
+    recorder: ActionsRecorder,
+    text: Annotated[
+        str,
+        Field(
+            min_length=1,
+            description=(
+                "Message body in Slack mrkdwn: *bold*, `code`, and <url|label> for "
+                "links."
+            ),
+        ),
+    ],
+    reasoning: Annotated[
+        str,
+        Field(description="Why this reply is worth posting (for audit log)."),
+    ],
+) -> str:
+    """Record a reply in the Slack thread this run was started from.
+
+    You do not choose the channel or the thread. Recorded into the run summary
+    -- does not post to Slack.
+    """
+    action = recorder.record(REPLY_ACTION_TYPE, {"text": text}, reasoning=reasoning)
+    return confirmation(action)
 
 
 TOOLS = tools_in(__name__)

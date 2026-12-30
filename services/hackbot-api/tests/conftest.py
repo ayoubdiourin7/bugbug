@@ -8,14 +8,16 @@ import os
 # value intact.
 os.environ.setdefault("PHABRICATOR_API_KEY", "api-" + "a" * 28)
 os.environ.setdefault("WEBHOOK_SECRET", "test-webhook-secret")
+os.environ.setdefault("WEBHOOK_AUTHORIZED_GROUP", "authorized-project")
 os.environ.setdefault("BUGZILLA_WEBHOOK_SECRET", "test-bugzilla-webhook-secret")
 os.environ.setdefault("BUGZILLA_WEBHOOK_BOT_LOGIN", "hackbot@mozilla.tld")
-os.environ.setdefault("BUGZILLA_API_KEY", "test-bugzilla-api-key")
+os.environ.setdefault("BUGZILLA_WEBHOOK_AUTHORIZED_GROUP", "authorized-group")
+os.environ.setdefault("BUGZILLA_API_KEY", "a" * 40)
 os.environ.setdefault("SLACK_SIGNING_SECRET", "test-signing-secret")
 os.environ.setdefault("SENDGRID_API_KEY", "test-sendgrid-api-key")
 os.environ.setdefault("NOTIFICATION_SENDER", "hackbot@mozilla.tld")
 os.environ.setdefault("AGENTS_SENTRY_DSN", "https://key@sentry.example/1")
-os.environ.setdefault("BROKERS_SENTRY_DSN", "https://key@sentry.example/2")
+os.environ.setdefault("AUTH_AUDIENCE", "https://hackbot.example")
 # Not a setting, so not validated above, but Bolt refuses to build an app without
 # one and every test that reaches the Slack receiver builds one.
 os.environ.setdefault("SLACK_BOT_TOKEN", "xoxb-test-token")
@@ -23,7 +25,7 @@ os.environ.setdefault("SLACK_BOT_TOKEN", "xoxb-test-token")
 import pytest  # noqa: E402
 from app.auth import require_api_key  # noqa: E402
 from app.database.connection import get_db  # noqa: E402
-from app.database.models import Run  # noqa: E402
+from app.database.models import Account, Run  # noqa: E402
 from app.main import app  # noqa: E402
 from fastapi.testclient import TestClient  # noqa: E402
 from sqlalchemy import Insert, Update  # noqa: E402
@@ -35,7 +37,7 @@ from sqlalchemy.exc import (  # noqa: E402
 )
 
 
-def _statement_values(stmt) -> dict:
+def _statement_values(stmt, table=Run.__table__) -> dict:
     """The column values a statement would write, as a plain dict.
 
     Compiled params also carry the WHERE clause's binds, which SQLAlchemy names
@@ -43,7 +45,7 @@ def _statement_values(stmt) -> dict:
     values being written.
     """
     params = stmt.compile(dialect=postgresql.dialect()).params
-    columns = {column.name for column in Run.__table__.columns}
+    columns = {column.name for column in table.columns}
     return {name: value for name, value in params.items() if name in columns}
 
 
@@ -96,6 +98,11 @@ class FakeSession:
     def __init__(self, matches: list | None = None):
         self.matches = matches or []
         self.added = None
+        # What the last find-or-create asked for, and the ID it is answered with.
+        self.account = None
+        self.account_id = 17
+        # The account a lookup finds; None means a person seen for the first time.
+        self.existing_account = None
         self.conflict = False
         self.statements: list = []
         self.commits = 0
@@ -117,6 +124,10 @@ class FakeSession:
                 setattr(self.added, column, value)
             return _Result([])
 
+        if isinstance(stmt, Insert) and stmt.table.name == Account.__tablename__:
+            self.account = _statement_values(stmt, Account.__table__)
+            return _Result([self.account_id])
+
         if isinstance(stmt, Insert):
             if self.conflict:
                 if not _skips_conflicts(stmt):
@@ -127,9 +138,12 @@ class FakeSession:
             self.added = Run(**_statement_values(stmt))
             return _Result([self.added])
 
-        # Only queries over `runs` return rows; anything else a handler runs
-        # for effect gets an empty result.
-        if Run.__table__ in stmt.get_final_froms():
+        if Account.__table__ in stmt.columns_clause_froms:
+            return _Result([self.existing_account] if self.existing_account else [])
+
+        # Only queries selecting from `runs` (joined or not) return rows;
+        # anything else a handler runs for effect gets an empty result.
+        if Run.__table__ in stmt.columns_clause_froms:
             return _Result(self.matches)
         return _Result([])
 

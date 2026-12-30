@@ -1,6 +1,9 @@
 """Detection helpers for Bugzilla needinfo webhooks."""
 
+import logging
 from dataclasses import dataclass
+
+log = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -10,7 +13,9 @@ class BugzillaNeedinfoEvent:
     bug_id: int
     flag_id: int
     comment: str
+    user_id: int
     user_login: str
+    user_real_name: str | None
 
 
 def detect_needinfo_request(
@@ -60,6 +65,15 @@ def detect_needinfo_request(
     ]
     if not matching_flags:
         return None
+    if len(matching_flags) > 1:
+        # TODO: Handle all open requests (https://github.com/mozilla/ai-dev/issues/6621).
+        log.warning(
+            "Bug %s has %d open Hackbot needinfo requests (flag IDs: %s); "
+            "only the newest will be processed",
+            bug_id,
+            len(matching_flags),
+            [flag["id"] for flag in matching_flags],
+        )
     # BMO returns flags ordered by ID, so a newly requested needinfo is the
     # last matching flag in the webhook's current bug snapshot.
     flag_id = matching_flags[-1]["id"]
@@ -72,6 +86,13 @@ def detect_needinfo_request(
         "A needinfo may be requested without a comment, so use the surrounding "
         "bug context if none exists."
     )
+    # Bugzilla sends an empty real_name for users who have not set one.
+    real_name = event["user"]["real_name"] or None
     return BugzillaNeedinfoEvent(
-        bug_id=bug_id, flag_id=flag_id, comment=comment, user_login=actor_login
+        bug_id=bug_id,
+        flag_id=flag_id,
+        comment=comment,
+        user_id=event["user"]["id"],
+        user_login=actor_login,
+        user_real_name=real_name,
     )

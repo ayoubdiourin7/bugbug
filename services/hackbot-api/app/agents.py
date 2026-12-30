@@ -4,17 +4,33 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel
 
+from app.bugzilla_proxy_token import (
+    PUBLIC_READ_WITH_ATTACHMENTS,
+    BugzillaScope,
+    token_lifetime,
+)
+from app.config import settings
 from app.schemas import (
+    AgentInputs,
     AutowebcompatDiagnosisInputs,
+    AutowebcompatEtpInputs,
     AutowebcompatInterventionInputs,
     AutowebcompatReproInputs,
     BugFixInputs,
     BuildRepairInputs,
+    DatasetEvalInputs,
     FrontendTriageInputs,
+    GeckoTriageInputs,
+    PerfFixScoutInputs,
+    PerfTriageInputs,
     TestPlanGeneratorInputs,
+    TestRepairFixInputs,
     TestRepairInputs,
     UpliftInputs,
 )
+
+# Shared run fields are not forwarded to the agent environment.
+_PLATFORM_FIELDS = frozenset(AgentInputs.model_fields)
 
 
 @dataclass(frozen=True)
@@ -30,6 +46,14 @@ class AgentSpec:
     # succeeds. Off by default: actions are still recorded and can always be
     # applied manually from the UI; only opted-in agents auto-apply.
     auto_apply_actions: bool = False
+    # The Bugzilla access this agent's runs get, minted per run as a capability
+    # token for `bugzilla-proxy` and handed to the broker container. None means
+    # the broker falls back to its own Bugzilla credential.
+    #
+    # Takes effect only where `bugzilla_proxy_url` is set. Until then no token is
+    # minted, so an agent can declare its scope before the proxy
+    # is deployed. See docs/hackbot/platform/bugzilla-proxy.md.
+    bugzilla_scope: BugzillaScope | None = None
     # Whether auto-apply additionally needs the run's own say-so: `findings.auto_apply`
     # must be True, or the actions are recorded and held. Set this for agents that
     # judge their results one run at a time, since only the agent knows how sure it
@@ -44,6 +68,40 @@ class AgentSpec:
     # reported as an error. Agents that may legitimately finish without acting (or
     # without Phabricator submission tools) must not set it.
     expects_actions: bool = False
+    # Whether this agent's `phabricator.submit_patch` revisions are filed ready for
+    # review. Off by default: new revisions are filed as drafts, so an engineer can
+    # commandeer them and submit for review.
+    submit_patches_for_review: bool = False
+    # How long an execution may run; the API-wide default when unset.
+    execution_timeout_seconds: int | None = None
+    # The one GitHub repository ("owner/repo") this agent's `github.submit_patch`
+    # actions may open pull requests on; unset, they are refused. It is set here,
+    # not taken from the run, because the run's artifact is agent-written. It must
+    # be the repository of the agent's `[source].repo_url`, since its commit is
+    # built on that checkout.
+    github_repository: str | None = None
+
+    def __post_init__(self) -> None:
+        # A run's Bugzilla token must outlive it, and IAM caps how long a token
+        # can live, so an agent with a scope and too long a timeout could never
+        # be served. Refused here, when the registry is built, rather than as a
+        # failed start on every run.
+        if self.bugzilla_scope is not None:
+            token_lifetime(
+                self.execution_timeout_seconds or settings.job_execution_timeout_seconds
+            )
+
+
+DEFAULT_RUNNER = "default"
+
+
+def runner_job_name(agent: AgentSpec, runner: str) -> str:
+    """The Cloud Run Job of one of the agent's runners, without the suffix.
+
+    ``default`` is the agent's own Job; any other runner's adds ``--<runner>``,
+    as Terraform names it.
+    """
+    return agent.job_name if runner == DEFAULT_RUNNER else f"{agent.job_name}--{runner}"
 
 
 def model_to_env(inputs: BaseModel) -> dict[str, str]:
@@ -54,11 +112,11 @@ def model_to_env(inputs: BaseModel) -> dict[str, str]:
     ``pydantic_settings.BaseSettings`` (which upper-cases field names by
     default). Lists/dicts are JSON-encoded. Deploy-time constants (e.g. the
     broker loopback URL) are NOT inputs — they belong in the Job's static env
-    config, not here.
+    config, not here. Shared run fields are skipped.
     """
     env: dict[str, str] = {}
     for name, value in inputs.model_dump(mode="json").items():
-        if value is None:
+        if value is None or name in _PLATFORM_FIELDS:
             continue
         if isinstance(value, str):
             env[name.upper()] = value
@@ -75,6 +133,7 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         description="Investigate a Bugzilla bug and produce a candidate fix patch against the Firefox source tree.",
         job_name="hackbot-agent-bug-fix",
         input_schema=BugFixInputs,
+        bugzilla_scope=PUBLIC_READ_WITH_ATTACHMENTS,
         auto_apply_actions=True,
         expects_actions=True,
     ),
@@ -97,6 +156,15 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         job_name="hackbot-agent-autowebcompat-diagnosis",
         input_schema=AutowebcompatDiagnosisInputs,
     ),
+    "autowebcompat-etp": AgentSpec(
+        name="autowebcompat-etp",
+        description=(
+            "Investigate a site breakage report caused by Firefox's Enhanced "
+            "Tracking Protection and propose a fix."
+        ),
+        job_name="hackbot-agent-autowebcompat-etp",
+        input_schema=AutowebcompatEtpInputs,
+    ),
     "build-repair": AgentSpec(
         name="build-repair",
         description="Analyze a Firefox build failure at a specific commit and produce a candidate fix patch.",
@@ -118,6 +186,60 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         # marked `auto_apply` qualify. Everything else stays for manual apply.
         auto_apply_actions=True,
         auto_apply_requires_consent=True,
+        # Except the Slack notification: for a held run it is the only signal that
+        # an analysis is waiting, so holding it with the comment hides the run.
+        always_apply_actions=frozenset({"slack.post_message"}),
+    ),
+    "gecko-triage": AgentSpec(
+        name="gecko-triage",
+        description=(
+            "Triage a Gecko bug. Each team can add its own rules. With no "
+            "team, the run uses the shared rules for the bug's component. Inventory "
+            "what the report contains and read its "
+            "profiles and logs. Ask the reporter for what is missing, or set severity "
+            "and priority. Come back when the bug changes."
+        ),
+        job_name="hackbot-agent-gecko-triage",
+        input_schema=GeckoTriageInputs,
+        # Human-gated while the agent is checked by hand: every run waits in the UI.
+        # Set `auto_apply_actions=True` to let vouched runs (`findings.auto_apply`)
+        # reach the bug with nobody in between.
+        auto_apply_actions=False,
+        auto_apply_requires_consent=True,
+    ),
+    "perf-fix-scout": AgentSpec(
+        name="perf-fix-scout",
+        description=(
+            "Decide whether a Bugzilla bug is simple enough to solve unattended, "
+            "and if so post the analysis on the bug and start the bug-fix agent "
+            "on it."
+        ),
+        job_name="hackbot-agent-perf-fix-scout",
+        input_schema=PerfFixScoutInputs,
+        # A run records its comment and the bug-fix hand-off only when it judged
+        # the bug simple enough, and vouches for exactly those runs with
+        # `findings.auto_apply`.
+        auto_apply_actions=True,
+        auto_apply_requires_consent=True,
+        # The timeout the agent's hackbot.toml declares. Unset, a run started
+        # through the API gets the API-wide default instead, hours longer than
+        # a verdict should ever take.
+        execution_timeout_seconds=30 * 60,
+    ),
+    "perf-triage": AgentSpec(
+        name="perf-triage",
+        description=(
+            "Rate a Firefox performance bug with the Performance Impact "
+            "Calculator, analysing a linked profile, and set Performance Impact."
+        ),
+        job_name="hackbot-agent-perf-triage",
+        input_schema=PerfTriageInputs,
+        # Writes cf_performance_impact unattended, but only for runs whose rating
+        # held under every value of the inputs the bug left open (findings.auto_apply).
+        auto_apply_actions=True,
+        auto_apply_requires_consent=True,
+        # The #perf-triage notice is how anyone learns a run was held or failed.
+        always_apply_actions=frozenset({"slack.post_message"}),
     ),
     "test-repair": AgentSpec(
         name="test-repair",
@@ -129,7 +251,20 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         job_name="hackbot-agent-test-repair",
         input_schema=TestRepairInputs,
         auto_apply_actions=False,
-        always_apply_actions=frozenset({"email.send", "slack.post_message"}),
+        always_apply_actions=frozenset(
+            {"email.send", "slack.post_message", "agents.start_run"}
+        ),
+    ),
+    "test-repair-fix": AgentSpec(
+        name="test-repair-fix",
+        description=(
+            "Propose a patch for the regression a test-repair run blamed, for the "
+            "culprit's author to squash into their patch and reland."
+        ),
+        job_name="hackbot-agent-test-repair-fix",
+        input_schema=TestRepairFixInputs,
+        auto_apply_actions=False,
+        always_apply_actions=frozenset({"email.send"}),
     ),
     "test-plan-generator": AgentSpec(
         name="test-plan-generator",
@@ -155,10 +290,22 @@ AGENT_REGISTRY: dict[str, AgentSpec] = {
         description=(
             "Write a Firefox webcompat intervention for a broken-site bug: "
             "confirm the breakage reproduces, write the intervention and a "
-            "test, verify that it fixes the site, and submit a patch."
+            "test, verify that it fixes the site, and submit a patch. Also "
+            "follows up on review comments on revisions it filed."
         ),
         job_name="hackbot-agent-autowebcompat-intervention",
         input_schema=AutowebcompatInterventionInputs,
         auto_apply_actions=True,
+        submit_patches_for_review=True,
+    ),
+    "dataset-eval": AgentSpec(
+        name="dataset-eval",
+        description=(
+            "Run an agent over an eval dataset, grade every example, and log the "
+            "evaluation to Weave."
+        ),
+        job_name="hackbot-agent-dataset-eval",
+        input_schema=DatasetEvalInputs,
+        execution_timeout_seconds=48 * 60 * 60,
     ),
 }

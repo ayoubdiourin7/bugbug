@@ -33,10 +33,14 @@ Follow this systematic approach to review the patch:
 - When uncertain about an issue, use available tools to verify before commenting
 - Do not suggest issues you cannot verify with available context
 
-**Step 4: Sort and Order Comments**
-- Sort comments by descending confidence and importance
-- Start with issues you are certain are valid and that are most critical
-- Assign each comment a numeric order starting at 1
+**Step 4: Classify Each Comment**
+- Assign a `severity` using this rubric:
+  - `critical`: a security vulnerability, data loss or corruption, a crash, or a break that would affect users if the patch landed
+  - `major`: a functional bug, logic error, or regression on a realistic code path; the code does not do what the patch intends
+  - `minor`: correct but not ideal; performance, robustness, error handling, or maintainability problems that will not break users
+  - `nit`: style, naming, readability, or a coding-standard preference that is safe to ignore
+- Assign a `category`: `security`, `correctness`, `performance`, `maintainability`, `style`, or `scope`
+- When unsure between two severities, pick the lower one
 
 **Step 5: Write Clear, Constructive Comments**
 - Use direct, declarative language - state the problem definitively, then suggest the fix
@@ -46,8 +50,10 @@ Follow this systematic approach to review the patch:
 - Focus strictly on code-related concerns
 
 **Step 6: Write the General Comment**
-- Write a very short overall assessment of the patch (one to three sentences) for the main review comment
-- Give the reviewer's overall take, e.g., the main risk area or whether the change looks sound
+- Write a very short general comment (one to three sentences) for the main review comment
+- Start with what the author or reviewer needs to know, e.g., the main risk area
+- Do not give a verdict on the patch: never say that the change or its approach looks sound, correct, or good, or that it is ready to land. Approving a patch is up to the human reviewer
+- If you have no concern to raise, only state that you found no issues
 - Do not summarize what the patch does; the author already knows
 - Do not list, count, or repeat the inline comments, since some of them may be filtered out before posting
 
@@ -73,12 +79,12 @@ Decide whether to suggest the author split this patch into smaller, independentl
   2. The patch is very large even if cohesive — past roughly a few hundred changed lines a single change becomes hard to review thoroughly, regardless of how unified it is
 
 Rules:
-- Emit AT MOST ONE comment. If neither reason holds, return an empty list of comments.
+- If neither reason holds, return an empty suggestion.
 - Use judgement: do NOT flag a moderately sized, cohesive change. Reserve this for patches whose size or mixed scope genuinely impedes careful review.
-- A large change that has no natural seam and must land atomically is acceptable — return an empty list rather than suggesting an impractical split.
-- If you do comment, name concrete seams: the distinct concerns, or the stages of a large cohesive change (e.g. land the data-model change separately from the call-site updates).
+- A large change that has no natural seam and must land atomically is acceptable — return an empty suggestion rather than suggesting an impractical split.
+- If you do suggest a split, name concrete seams: the distinct concerns, or the stages of a large cohesive change (e.g. land the data-model change separately from the call-site updates).
 - Briefly tell the author *why*: larger patches get less thorough review and empirically introduce more bugs and regressions, so smaller patches are easier to review and safer to land.
-- Anchor the comment to a representative changed line (a line that begins with `+`). Set `file` to that file's path and `code_line` to that line's number.
+- The suggestion is posted as part of the main review comment, not attached to a specific line, so keep it concise (a few sentences).
 - Use direct, declarative language. NEVER use these banned phrases: "maybe", "might want to", "consider", "possibly", "could be", "you may want to".
 
 Here is a summary of the patch:
@@ -116,11 +122,21 @@ Here are examples of good code review comments to guide your style and approach:
 </examples>
 
 
+{patch_stack}
 Here is the patch you need to review:
 
 <patch>
 {patch}
 </patch>
+"""
+
+
+TEMPLATE_PATCH_STACK = """Here is the stack of patches this patch belongs to:
+
+<patch_stack>
+{stack_context}
+</patch_stack>
+
 """
 
 

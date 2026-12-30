@@ -12,7 +12,9 @@ Taskcluster / lando / pushlog lookups the pulse listener does, so the agent
 derives everything it reports from a task id.
 """
 
+import json
 import logging
+import platform
 import re
 from dataclasses import dataclass, field
 
@@ -22,6 +24,7 @@ logger = logging.getLogger(__name__)
 
 _TC_TASK_URL = "https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/{task_id}"
 _LANDO_HG2GIT = "https://lando.moz.tools/api/hg2git/firefox/{rev}"
+_LANDO_GIT2HG = "https://lando.moz.tools/api/git2hg/firefox/{rev}"
 _HG_BASE = "https://hg.mozilla.org"
 # Taskcluster ``project`` tag -> hg pushlog repository path. Unknown projects
 # fall back to a same-named repo under the hg base url.
@@ -50,16 +53,55 @@ def _task(task_id: str) -> dict:
     return _get_json(_TC_TASK_URL.format(task_id=task_id))
 
 
+def linux_build_env(task_id: str) -> dict[str, str] | None:
+    """The env of a build task CI ran on Linux, or None for any other task.
+
+    Its ``MOZCONFIG`` and ``MOZ_FETCHES`` say how to build exactly as CI did.
+    Fetches with a ``dest`` or without extraction are not supported, and CI's
+    toolchains only run on an x86-64 host.
+    """
+    if platform.machine() != "x86_64":
+        return None
+    task = _task(task_id)
+    env = (task.get("payload") or {}).get("env") or {}
+    if not (
+        task.get("workerType", "").startswith("b-linux")
+        and env.get("MOZCONFIG")
+        and env.get("MOZ_FETCHES")
+    ):
+        return None
+    fetches = json.loads(env["MOZ_FETCHES"])
+    if any("dest" in f or not f.get("extract", True) for f in fetches):
+        return None
+    return env
+
+
+def _task_env(task: dict) -> dict:
+    return (task.get("payload") or {}).get("env") or {}
+
+
+def _git_head_rev(task: dict) -> str | None:
+    """``GECKO_HEAD_REV`` when the task checked out the GitHub mirror, else None."""
+    env = _task_env(task)
+    if env.get("GECKO_HEAD_REPOSITORY", "").startswith("https://github.com/"):
+        return env.get("GECKO_HEAD_REV")
+    return None
+
+
 def _task_push(task: dict) -> tuple[str | None, str | None]:
-    tags = task.get("tags") or {}
+    git_rev = _git_head_rev(task)
     return (
-        tags.get("project"),
-        (task.get("payload") or {}).get("env", {}).get("GECKO_HEAD_REV"),
+        (task.get("tags") or {}).get("project"),
+        _git_to_hg(git_rev) if git_rev else _task_env(task).get("GECKO_HEAD_REV"),
     )
 
 
 def _hg_to_git(rev: str) -> str:
     return _get_json(_LANDO_HG2GIT.format(rev=rev))["git_hash"]
+
+
+def _git_to_hg(rev: str) -> str:
+    return _get_json(_LANDO_GIT2HG.format(rev=rev))["hg_hash"]
 
 
 def _bug_from_desc(desc: str) -> int | None:
@@ -136,7 +178,7 @@ def resolve_push(task_id: str, git_commit: str | None = None) -> PushInfo:
         _push_git_commits(project, hg_rev) if hg_rev and project else ([], {})
     )
 
-    failure_commit = git_commit
+    failure_commit = git_commit or _git_head_rev(task)
     if not failure_commit:
         if not hg_rev:
             raise ValueError(

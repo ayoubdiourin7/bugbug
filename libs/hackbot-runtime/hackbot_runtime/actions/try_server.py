@@ -14,6 +14,10 @@ TRY_PUSH_ACTION_TYPE = "try_server.push"
 # ``phabricator.PATCH_ACTION_TYPES``.
 TRY_ACTION_TYPES = frozenset({TRY_PUSH_ACTION_TYPE})
 
+# `mach try --rebuild` allows up to 20 (tools/tryselect/task_config.py), but
+# that is too many runs for an agent push.
+MAX_REBUILD = 10
+
 
 def validate_test_paths(tests: dict[str, list[str]]) -> dict[str, list[str]]:
     """Check the shape of an agent-supplied ``{suite: [paths]}`` narrowing."""
@@ -84,21 +88,23 @@ async def push(
             ),
         ),
     ] = None,
+    rebuild: Annotated[
+        int | None,
+        Field(
+            default=None,
+            description=(
+                f"Run each selected task this many times (2-{MAX_REBUILD}), as "
+                "`mach try --rebuild` does. For telling whether an intermittent "
+                "failure is fixed; each extra run costs machine time."
+            ),
+        ),
+    ] = None,
     title: Annotated[
         str | None,
         Field(
             description=(
                 "One-line commit message shown on Treeherder, e.g. 'Bug 123 - "
                 "verify the fix on Linux'."
-            ),
-        ),
-    ] = None,
-    ref: Annotated[
-        str | None,
-        Field(
-            description=(
-                "Label for this action so a later one can use "
-                "{{actions.<ref>.url}} to link this push."
             ),
         ),
     ] = None,
@@ -117,9 +123,11 @@ async def push(
     This records the push for review rather than performing it, so you will not
     see the results.
 
-    Always set ``ref`` so a later action in the same run can link the new CI
-    push's Treeherder URL as ``{{actions.<ref>.url}}``. Record this push before
-    the action containing the link.
+    Record this before your patch action, then link the push as
+    ``{{actions.<action_id>.url}}``: in ``submit_patch``'s `test_plan`, or, when
+    updating a revision, in an ``add_comment`` recorded after ``update_patch``.
+    If that revision's test plan already links a Try push, also pass
+    ``update_patch`` the updated `test_plan` with the new link.
     """
     cleaned_tasks = [task.strip() for task in (tasks or []) if task and task.strip()]
     if cleaned_tasks and auto:
@@ -139,6 +147,11 @@ async def push(
             )
         )
 
+    if rebuild is not None and not 1 <= rebuild <= MAX_REBUILD:
+        raise ToolError(
+            f"`rebuild` must be between 1 and {MAX_REBUILD}; {rebuild} is outside it."
+        )
+
     params: dict = {
         "tasks": cleaned_tasks or None,
         "auto": auto,
@@ -146,8 +159,11 @@ async def push(
     }
     if tests:
         params["test_paths"] = validate_test_paths(tests)
+    # One run is what a push does anyway, so only a real repeat is recorded.
+    if rebuild is not None and rebuild > 1:
+        params["rebuild"] = rebuild
 
-    action = recorder.record(TRY_PUSH_ACTION_TYPE, params, reasoning=reasoning, ref=ref)
+    action = recorder.record(TRY_PUSH_ACTION_TYPE, params, reasoning=reasoning)
     return confirmation(action)
 
 
