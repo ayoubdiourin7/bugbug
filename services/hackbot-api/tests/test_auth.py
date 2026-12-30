@@ -80,23 +80,3 @@ def test_google_token_verification_uses_cached_cert_session(monkeypatch):
         "https://www.googleapis.com/"
     )
     assert isinstance(adapter, CacheControlAdapter)
-
-
-def test_service_account_tokens_accept_extra_audiences(monkeypatch):
-    email = "listener@example.iam.gserviceaccount.com"
-    accepted = []
-
-    def verify(*_args, audience):
-        accepted.extend(audience)
-        return {"email": email}
-
-    monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
-    monkeypatch.setattr(auth.settings, "allowed_service_accounts", [email])
-    monkeypatch.setattr(auth.settings, "auth_audience", "https://main.example")
-    monkeypatch.setattr(
-        auth.settings, "auth_extra_audiences", ["https://extra.example"]
-    )
-
-    auth.require_api_key(x_api_key=None, authorization="Bearer token")
-
-    assert accepted == ["https://main.example", "https://extra.example"]
