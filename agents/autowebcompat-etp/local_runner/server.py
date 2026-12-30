@@ -38,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -932,7 +933,7 @@ def stream(run_id: str) -> StreamingResponse:
     run = RUNS.get(run_id)
     path = run_dir(run_id)
 
-    def events():
+    def events() -> Iterator[str]:
         if run is None:
             output = path / OUTPUT_FILE
             lines = output.read_text().splitlines() if output.exists() else []

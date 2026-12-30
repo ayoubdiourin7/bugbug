@@ -20,13 +20,13 @@ import logging
 import os
 from contextlib import asynccontextmanager
 
-import uvicorn
 from agent_tools import bugzilla
 from agent_tools import phabricator as phabricator_tools
 from agent_tools.bugzilla import BugzillaContext
 from agent_tools.claude_sdk import build_sdk_server
 from agent_tools.phabricator import PhabricatorContext
 from bugzilla_client import BugzillaClient, BugzillaSettings
+from hackbot_runtime.broker import BrokerContext, run_broker
 from hackbot_runtime.bugzilla import bugzilla_client
 from mcp.server.streamable_http_manager import StreamableHTTPSessionManager
 from phabricator_client import PhabricatorClient, PhabricatorSettings
@@ -40,8 +40,6 @@ log = logging.getLogger("bugzilla-broker")
 
 class BrokerInputs(BaseSettings):
     phabricator: PhabricatorSettings
-    host: str = "0.0.0.0"
-    port: int = 8765
 
     model_config = SettingsConfigDict(
         extra="ignore",
@@ -97,10 +95,8 @@ def build_app(inputs: BrokerInputs) -> Starlette:
             phabricator_manager.run(),
         ):
             log.info(
-                "broker ready on %s:%d (bugzilla + phabricator read-only, "
-                "phabricator conduit proxy)",
-                inputs.host,
-                inputs.port,
+                "broker ready (bugzilla + phabricator read-only, "
+                "phabricator conduit proxy)"
             )
             yield
 
@@ -114,15 +110,10 @@ def build_app(inputs: BrokerInputs) -> Starlette:
     )
 
 
-def main() -> None:
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
-    )
+def main(ctx: BrokerContext) -> Starlette:
     inputs = BrokerInputs()
-    app = build_app(inputs)
-    uvicorn.run(app, host=inputs.host, port=inputs.port, log_config=None)
+    return build_app(inputs)
 
 
 if __name__ == "__main__":
-    main()
+    run_broker(main)

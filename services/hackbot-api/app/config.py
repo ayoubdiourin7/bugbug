@@ -153,6 +153,7 @@ class Settings(BaseSettings):
     # API auth
     external_api_key: str = ""
     service_account_roles: dict[str, Literal["read", "write"]] = {}
+    auth_audience: str
 
     # The REST API base of `bugzilla-proxy`. Setting it is what moves agents with a
     # `bugzilla_scope` onto the proxy: each of their runs then gets this URL and a token

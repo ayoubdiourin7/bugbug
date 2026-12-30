@@ -50,8 +50,10 @@ Follow this systematic approach to review the patch:
 - Focus strictly on code-related concerns
 
 **Step 6: Write the General Comment**
-- Write a very short overall assessment of the patch (one to three sentences) for the main review comment
-- Give the reviewer's overall take, e.g., the main risk area or whether the change looks sound
+- Write a very short general comment (one to three sentences) for the main review comment
+- Start with what the author or reviewer needs to know, e.g., the main risk area
+- Do not give a verdict on the patch: never say that the change or its approach looks sound, correct, or good, or that it is ready to land. Approving a patch is up to the human reviewer
+- If you have no concern to raise, only state that you found no issues
 - Do not summarize what the patch does; the author already knows
 - Do not list, count, or repeat the inline comments, since some of them may be filtered out before posting
 

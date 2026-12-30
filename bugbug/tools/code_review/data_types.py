@@ -55,10 +55,10 @@ class AgentResponse(BaseModel):
         str,
         Field(
             description=(
-                "A very short overall assessment of the patch (one to three "
+                "A very short general comment on the patch (one to three "
                 "sentences) to be posted as the main review comment. Do not "
-                "restate the patch, list or count the inline comments, or "
-                "repeat their content."
+                "give a verdict on the patch, restate it, list or count the "
+                "inline comments, or repeat their content."
             )
         ),
     ]

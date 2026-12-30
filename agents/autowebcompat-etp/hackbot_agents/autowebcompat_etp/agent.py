@@ -292,7 +292,7 @@ class EtpInvestigation(Task[EtpInvestigationResult]):
         private: bool = False,
         exceptions_baseline: bool | None = None,
         exceptions_convenience: bool | None = None,
-    ):
+    ) -> None:
         # The submission is validated against the target: with filter lists,
         # broken_without_lists is required when it breaks.
         self.result_cls = (

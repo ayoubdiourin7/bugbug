@@ -22,6 +22,7 @@ from autowebcompat_tools.inputs import AutoWebcompatInput, BugIdInput
 from claude_agent_sdk.types import McpStdioServerConfig
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
+from mcp.types import CallToolResult
 
 from .result import EtpInvestigationResult
 
@@ -205,13 +206,13 @@ def error_page(document_uri: str) -> str | None:
     return match.group(1) if match else ""
 
 
-def tool_text(result) -> str:
+def tool_text(result: CallToolResult) -> str:
     return "\n".join(
         getattr(item, "text", "") for item in result.content if hasattr(item, "text")
     )
 
 
-def script_value(text: str):
+def script_value(text: str) -> Any:
     """The JSON value evaluate_script returned, from its response text."""
     match = re.search(r"```json\n(.*)\n```", text, re.DOTALL)
     if not match:

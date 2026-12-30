@@ -55,7 +55,7 @@ class Capture:
 
 
 class DevtoolsClient:
-    def __init__(self, session: ClientSession):
+    def __init__(self, session: ClientSession) -> None:
         self.session = session
 
     async def call(self, name: str, arguments: dict[str, Any] | None = None) -> str:

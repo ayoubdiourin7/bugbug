@@ -34,7 +34,6 @@ def test_google_token_errors_return_401(monkeypatch, auth_function, kwargs, erro
     def fail(*_args, **_kwargs):
         raise error
 
-    monkeypatch.setattr(auth.settings, "hackbot_api_url", "https://hackbot.example")
     monkeypatch.setattr(auth.settings, "push_auth_audience", "https://push.example")
     monkeypatch.setattr(
         auth.settings,
@@ -67,7 +66,6 @@ def test_google_token_verification_uses_cached_cert_session(monkeypatch):
         return {"email": "listener@example.iam.gserviceaccount.com"}
 
     monkeypatch.setattr(id_token, "verify_oauth2_token", verify)
-    monkeypatch.setattr(auth.settings, "hackbot_api_url", "https://hackbot.example")
     monkeypatch.setattr(
         auth.settings,
         "service_account_roles",

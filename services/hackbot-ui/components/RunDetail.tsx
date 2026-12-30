@@ -15,6 +15,7 @@ import {
 import { FindingsView } from "./FindingsView";
 import { Markdown } from "./Markdown";
 import { PATCH_ARTIFACT, PatchView } from "./PatchView";
+import { RunInputs } from "./RunInputs";
 import { StatusBadge } from "./StatusBadge";
 import { parseTestPlan, TestPlanView } from "./TestPlanView";
 import {
@@ -273,8 +274,6 @@ export function RunDetail({
           <Value>{run.run_id}</Value>
           <Key>Agent</Key>
           <Value>{run.agent}</Value>
-          <Key>Inputs</Key>
-          <Value>{JSON.stringify(run.inputs)}</Value>
           <Key>Created</Key>
           <Value>{new Date(run.created_at).toLocaleString()}</Value>
           <Key>Updated</Key>
@@ -295,6 +294,10 @@ export function RunDetail({
             >
               Weave
             </a>
+          </Value>
+          <Key section>Inputs</Key>
+          <Value section>
+            <RunInputs inputs={run.inputs} />
           </Value>
         </KeyValues>
         <Button

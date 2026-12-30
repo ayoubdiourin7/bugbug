@@ -28,7 +28,7 @@ type ViewMode = "friendly" | "raw";
 const MAX_DEPTH = 6;
 // Strings shorter than this and without newlines render inline; longer ones get
 // their own text block.
-const INLINE_STRING_MAX = 80;
+export const INLINE_STRING_MAX = 80;
 
 function BoolBadge({ value }: { value: boolean }) {
   return (
@@ -101,17 +101,34 @@ function BugLink({ bugId }: { bugId: number }) {
   );
 }
 
+// Only production's Phabricator is known here, so elsewhere the revision is
+// named without a link.
+function Revision({ revisionId }: { revisionId: number }) {
+  const environment = useEnvironment();
+  if (environment !== "production") return <span>D{revisionId}</span>;
+  return (
+    <a
+      className={linkClass}
+      href={`https://phabricator.services.mozilla.com/D${revisionId}`}
+      target="_blank"
+      rel="noreferrer"
+    >
+      D{revisionId}
+    </a>
+  );
+}
+
 // Recursive dispatcher: narrows `unknown` at runtime and renders each value
 // type in a friendly way. Handles arbitrary/unknown keys generically; a few
-// keys (bug_id, confidence) get extra polish.
-function FindingValue({
+// keys (bug_id, revision_id, confidence) get extra polish.
+export function FindingValue({
   value,
   fieldKey,
-  depth,
+  depth = 0,
 }: {
   value: unknown;
   fieldKey?: string;
-  depth: number;
+  depth?: number;
 }) {
   if (value === null || value === undefined) {
     return <span className="text-muted">—</span>;
@@ -122,6 +139,9 @@ function FindingValue({
   if (typeof value === "number") {
     if (fieldKey === "bug_id") {
       return <BugLink bugId={value} />;
+    }
+    if (fieldKey === "revision_id") {
+      return <Revision revisionId={value} />;
     }
     return <span>{value}</span>;
   }
